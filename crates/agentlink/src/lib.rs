@@ -15,5 +15,6 @@ pub mod model;
 pub mod paths;
 pub mod procs;
 pub mod runner;
+pub mod sessions;
 pub mod store;
 pub mod wire;
