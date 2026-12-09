@@ -13,7 +13,6 @@ pub mod tools;
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::process::Command;
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -53,7 +52,9 @@ fn register(home: &Home, kind: AgentKind, previous_id: Option<String>) -> Result
         .and_then(|t| t.parse().ok());
     let v = c.call(&Request::Register {
         kind,
-        repo_path: repo_root(),
+        repo_path: crate::paths::repo_root_of(
+            &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        ),
         parent_pid: procs::parent_pid(),
         origin: if launch_id.is_some() {
             Origin::Launched
@@ -80,20 +81,6 @@ pub fn detect_kind(client_name: Option<&str>) -> AgentKind {
         .ok()
         .and_then(|k| AgentKind::parse(&k.to_ascii_lowercase()))
         .unwrap_or(AgentKind::Other)
-}
-
-/// The git top-level of the current directory, or the directory itself.
-fn repo_root() -> PathBuf {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(cwd)
 }
 
 impl Session {

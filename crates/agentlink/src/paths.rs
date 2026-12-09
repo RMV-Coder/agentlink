@@ -55,3 +55,16 @@ impl Home {
         self.root.join("worktrees").join(format!("T{task_id}"))
     }
 }
+
+/// The git top-level of `dir`, or `dir` itself.
+pub fn repo_root_of(dir: &std::path::Path) -> PathBuf {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| dir.to_path_buf())
+}

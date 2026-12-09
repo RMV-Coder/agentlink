@@ -210,6 +210,27 @@ impl Store {
 
     /// Record a post in a chat. `from` is an agent id, `you` or `system`.
     pub fn insert_post(&self, chat_id: i64, from: &str, body: &str) -> Result<Message> {
+        self.insert_post_refs(chat_id, from, body, &json!({}))
+    }
+
+    /// A member's post: its label is kept in `refs.label`.
+    pub fn insert_member_post(
+        &self,
+        chat_id: i64,
+        from: &str,
+        label: &str,
+        body: &str,
+    ) -> Result<Message> {
+        self.insert_post_refs(chat_id, from, body, &json!({ "label": label }))
+    }
+
+    fn insert_post_refs(
+        &self,
+        chat_id: i64,
+        from: &str,
+        body: &str,
+        refs: &serde_json::Value,
+    ) -> Result<Message> {
         if body.len() > BODY_CAP {
             return Err(StoreError::BodyTooLarge);
         }
@@ -223,7 +244,7 @@ impl Store {
                 from,
                 chat.repo_id,
                 body,
-                json!({}).to_string(),
+                refs.to_string(),
                 now_ms()
             ],
         )?;

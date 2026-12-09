@@ -19,6 +19,8 @@ pub struct Conn {
     pub id: u64,
     /// Set by `Register`.
     pub agent: Option<Me>,
+    /// Set by `ChatOpen`: this connection speaks for the user.
+    pub user: bool,
 }
 
 /// The agent a connection registered as.
@@ -33,7 +35,11 @@ pub struct Me {
 
 impl Conn {
     pub fn new(id: u64) -> Conn {
-        Conn { id, agent: None }
+        Conn {
+            id,
+            agent: None,
+            user: false,
+        }
     }
 }
 
@@ -68,7 +74,7 @@ pub(crate) fn to_value<T: Serialize>(v: &T) -> Reply {
     serde_json::to_value(v).map_err(|e| fail(ErrorCode::Internal, e.to_string()))
 }
 
-fn me(conn: &Conn) -> Result<Me, Fail> {
+pub(crate) fn me(conn: &Conn) -> Result<Me, Fail> {
     conn.agent.clone().ok_or_else(|| {
         fail(
             ErrorCode::NotRegistered,
@@ -193,6 +199,21 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             thread_id,
             from,
         } => wait(shared, &me(conn)?, timeout_ms, thread_id, from.as_deref()),
+        r @ (Request::ChatOpen { .. }
+        | Request::ChatCreate { .. }
+        | Request::ChatPost { .. }
+        | Request::ChatList { .. }
+        | Request::ChatView { .. }
+        | Request::ChatSetEdit { .. }
+        | Request::ChatRelease { .. }
+        | Request::ChatReplace { .. }
+        | Request::ChatClose { .. }
+        | Request::StartGroupChat { .. }
+        | Request::WaitChat { .. }) => {
+            let r = super::chat::handle(shared, conn, r);
+            shared.cond.notify_all();
+            r
+        }
         other => {
             let me = me(conn)?;
             let mut st = shared.lock();
@@ -264,7 +285,8 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
             let msgs = st.store.thread(thread_id)?;
             let mine = msgs
                 .iter()
-                .any(|m| m.from == me.id || m.to.as_deref() == Some(&me.id));
+                .any(|m| m.from == me.id || m.to.as_deref() == Some(&me.id))
+                || super::chat::member_of_thread(st, &me.id, thread_id)?;
             if !mine {
                 return Err(fail(ErrorCode::NotFound, "no such thread"));
             }

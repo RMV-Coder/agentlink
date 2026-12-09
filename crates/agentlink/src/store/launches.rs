@@ -104,6 +104,19 @@ impl Store {
         self.launch(self.conn.last_insert_rowid())
     }
 
+    /// Session IDs of sessions agentlink itself started (not chat turns, which
+    /// resume the user's own sessions).
+    pub fn launched_session_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT session_id FROM launches
+             WHERE chat_id IS NULL AND session_id IS NOT NULL",
+        )?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
     pub fn launch(&self, id: i64) -> Result<LaunchInfo> {
         self.conn
             .query_row(

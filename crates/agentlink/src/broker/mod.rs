@@ -1,6 +1,7 @@
 //! The broker daemon: owns the store, accepts local connections (one thread
 //! each), and exits on `Shutdown` or after `idle_exit` with no connections.
 
+pub mod chat;
 mod handlers;
 pub mod launches;
 pub mod registry;
@@ -42,6 +43,10 @@ pub struct BrokerOpts {
     pub limits_override: Option<LaunchLimits>,
     /// Tools that can be launched; `None` looks them up on PATH.
     pub programs_on_path: Option<Vec<AgentKind>>,
+    /// Group chat: an open session counts as idle this long after its turn ended.
+    pub idle_after: Duration,
+    /// Where Claude Code and Codex keep their sessions.
+    pub session_roots: crate::sessions::SessionRoots,
 }
 
 impl std::fmt::Debug for BrokerOpts {
@@ -65,6 +70,8 @@ impl Default for BrokerOpts {
             tick: Duration::from_secs(1),
             limits_override: None,
             programs_on_path: None,
+            idle_after: Duration::from_secs(120),
+            session_roots: crate::sessions::SessionRoots::from_env(),
         }
     }
 }
@@ -83,6 +90,8 @@ pub struct State {
     pub cfg_error: Option<String>,
     /// Test override of `[launch]`, kept for config reloads.
     pub limits_override: Option<crate::config::LaunchLimits>,
+    /// Group-chat settings.
+    pub chat: chat::ChatCfg,
 }
 
 /// Which of claude / codex are installed.
@@ -164,6 +173,10 @@ fn open_shared(home: &Home, opts: &BrokerOpts) -> Result<Arc<Shared>> {
         stopped: std::collections::HashSet::new(),
         cfg_error,
         limits_override: opts.limits_override.clone(),
+        chat: chat::ChatCfg {
+            idle_after: opts.idle_after,
+            roots: opts.session_roots.clone(),
+        },
     };
     launches::recover(&state);
     Ok(Arc::new(Shared {
