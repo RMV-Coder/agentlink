@@ -87,6 +87,18 @@ enum Command {
     },
     /// Remove expired launch worktrees and prune threads past retention.
     Gc,
+    /// List group chats (open ones; `--all` adds closed ones).
+    Chats {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Close a group chat: its background turns stop; its branch stays.
+    ChatClose {
+        /// The chat: `C3` or `3`.
+        chat: String,
+    },
     /// Hook entry point for Claude Code / Codex (installed by `agentlink install`).
     Hook {
         event: crate::hooks::HookEvent,
@@ -222,6 +234,8 @@ Done. Next:"
         Command::Config => human::config(&home),
         Command::Kill { task } => human::kill(&home, &task),
         Command::Gc => human::gc(&home),
+        Command::Chats { all, json } => human::chats(&home, all, json),
+        Command::ChatClose { chat } => human::chat_close(&home, &chat),
         Command::Mcp => {
             crate::mcp::run(home)?;
             Ok(ExitCode::SUCCESS)

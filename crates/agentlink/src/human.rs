@@ -290,3 +290,63 @@ pub fn repos_rm(home: &Home, name: &str) -> Result<ExitCode> {
     println!("Forgot repo {name}.");
     Ok(ExitCode::SUCCESS)
 }
+
+/// A broker connection that speaks for the user (group chats). Refused when
+/// run from inside an agent's session.
+pub fn user_client(home: &Home) -> Result<Client> {
+    let mut c = client(home)?;
+    c.call(&Request::ChatOpen {
+        ancestor_pids: crate::procs::ancestors(std::process::id(), 16),
+    })?;
+    Ok(c)
+}
+
+fn chat_line(c: &Value) -> String {
+    let labels: Vec<String> = c["members"]
+        .as_array()
+        .map(|ms| {
+            ms.iter()
+                .map(|m| format!("@{}", m["label"].as_str().unwrap_or_default()))
+                .collect()
+        })
+        .unwrap_or_default();
+    format!(
+        "C{}  {}  {}  {}  {}",
+        c["id"],
+        c["title"].as_str().unwrap_or_default(),
+        labels.join(", "),
+        if c["closed"] == true {
+            "closed"
+        } else {
+            "open"
+        },
+        c["branch"].as_str().unwrap_or("-"),
+    )
+}
+
+pub fn chats(home: &Home, all: bool, json: bool) -> Result<ExitCode> {
+    let v = user_client(home)?.call(&Request::ChatList {
+        include_closed: all,
+    })?;
+    if json {
+        return print_json(&v);
+    }
+    let list = v.as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        println!("No group chats.");
+    }
+    for c in &list {
+        println!("{}", chat_line(c));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn chat_close(home: &Home, chat: &str) -> Result<ExitCode> {
+    let id: i64 = chat
+        .trim_start_matches(['C', 'c'])
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{chat:?} is not a chat (use C3 or 3)"))?;
+    user_client(home)?.call(&Request::ChatClose { chat_id: id })?;
+    println!("Closed C{id}. Its branch stays; its worktree is removed after keep_days.");
+    Ok(ExitCode::SUCCESS)
+}
