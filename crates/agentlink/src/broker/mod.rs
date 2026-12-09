@@ -77,6 +77,8 @@ pub struct State {
     pub cfg: Config,
     /// Kinds that can be launched (their tool is installed).
     pub programs: Vec<AgentKind>,
+    /// Running launches to kill (`kill`, `cancel_task`); their supervisors do it.
+    pub stopped: std::collections::HashSet<i64>,
 }
 
 /// Which of claude / codex are installed.
@@ -152,8 +154,15 @@ fn open_shared(home: &Home, opts: &BrokerOpts) -> Result<Arc<Shared>> {
             .programs_on_path
             .clone()
             .unwrap_or_else(detect_programs),
+        stopped: std::collections::HashSet::new(),
     };
     launches::recover(&state);
+    if let Err(e) = state
+        .store
+        .prune(crate::model::now_ms(), state.cfg.launch.retention_days)
+    {
+        eprintln!("agentlink broker: pruning old threads: {e}");
+    }
     Ok(Arc::new(Shared {
         state: Mutex::new(state),
         cond: Condvar::new(),
@@ -166,8 +175,6 @@ fn open_shared(home: &Home, opts: &BrokerOpts) -> Result<Arc<Shared>> {
             git: Arc::clone(&opts.git),
             gh: Arc::clone(&opts.gh),
             tick: opts.tick,
-            children: Mutex::default(),
-            stopped: Mutex::default(),
         },
     }))
 }

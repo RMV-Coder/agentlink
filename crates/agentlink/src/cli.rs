@@ -80,6 +80,13 @@ enum Command {
     },
     /// Show the launch limits and permission profiles in effect (agentlink.toml).
     Config,
+    /// Stop a task's headless launches and fail the task.
+    Kill {
+        /// The task: `T12` or `12`.
+        task: String,
+    },
+    /// Remove expired launch worktrees and prune threads past retention.
+    Gc,
     /// Hook entry point for Claude Code / Codex (installed by `agentlink install`).
     Hook {
         event: crate::hooks::HookEvent,
@@ -213,6 +220,8 @@ Done. Next:"
             } => human::repos_set(&home, &name, &setting, json),
         },
         Command::Config => human::config(&home),
+        Command::Kill { task } => human::kill(&home, &task),
+        Command::Gc => human::gc(&home),
         Command::Mcp => {
             crate::mcp::run(home)?;
             Ok(ExitCode::SUCCESS)

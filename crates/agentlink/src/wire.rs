@@ -124,6 +124,12 @@ pub enum Request {
     SetPaused {
         paused: bool,
     },
+    /// Human CLI: stop a task's launches (and fail the task).
+    Kill {
+        task_id: i64,
+    },
+    /// Human CLI: remove expired worktrees, prune old threads.
+    Gc,
     /// Human CLI: recent messages, or one thread.
     Log {
         #[serde(default)]

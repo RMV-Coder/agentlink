@@ -83,7 +83,22 @@ pub(super) fn task_op(st: &mut State, me: &Me, req: Request) -> Reply {
         Request::GetTask { id } => {
             let task = visible_task(st, me, id)?;
             let thread = st.store.thread(task.thread_id)?;
-            Ok(json!({ "task": task, "thread": thread }))
+            let launches: Vec<Value> = st
+                .store
+                .launches_for_task(id)?
+                .into_iter()
+                .map(|l| {
+                    json!({
+                        "id": l.id,
+                        "kind": l.kind,
+                        "mode": l.mode,
+                        "status": l.status,
+                        "reason": l.reason,
+                        "log_path": l.log_path,
+                    })
+                })
+                .collect();
+            Ok(json!({ "task": task, "thread": thread, "launches": launches }))
         }
         Request::UpdateTask { id, status, note } => {
             if !matches!(status, TaskStatus::Claimed | TaskStatus::InProgress) {
@@ -157,6 +172,7 @@ pub(super) fn task_op(st: &mut State, me: &Me, req: Request) -> Reply {
             }
             ensure_open(&task)?;
             st.store.set_task_status(id, TaskStatus::Cancelled, None)?;
+            super::launches::stop_task_launches(st, id)?;
             let opener = st.store.task_message(id)?;
             let target = task.assignee.clone().or(opener.to.clone());
             let body = format!("T{id} was cancelled by {}", me.id);

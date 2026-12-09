@@ -157,3 +157,59 @@ fn repos_add_dot_means_the_callers_directory() {
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["name"], "mobile", "{v}");
 }
+
+#[test]
+fn ps_json_shows_queued_launch_with_reason() {
+    use agentlink::model::{LaunchMode, LaunchStatus};
+    use agentlink::store::{NewLaunch, Store};
+    let e = env();
+    let (mut claude, _) = register(&e, AgentKind::Claude, 100);
+    claude.call(&Request::SetPaused { paused: true }).unwrap();
+    let s = Store::open(&e.home.db_path()).unwrap();
+    let repo = s.ensure_repo(&e.repo).unwrap();
+    let l = s
+        .insert_launch(NewLaunch {
+            task_id: None,
+            thread_id: 0,
+            kind: AgentKind::Codex,
+            repo_id: repo.id,
+            mode: LaunchMode::Read,
+            hop: 1,
+            prompt: "p".into(),
+            resume_of: None,
+            workdir: None,
+            worktree: None,
+            branch: None,
+            session_id: None,
+            requester: "claude@app#1".into(),
+        })
+        .unwrap();
+    let start = std::time::Instant::now();
+    let v = loop {
+        let v = cli_json(&e, &["ps", "--json"]);
+        if v["launches"][0]["reason"] == "paused" {
+            break v;
+        }
+        assert!(start.elapsed().as_secs() < 10, "{v}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert_eq!(v["launches"][0]["id"], l.id);
+    assert_eq!(v["launches"][0]["status"], LaunchStatus::Queued.as_str());
+    let (ok, human) = cli(&e, &["ps"]);
+    assert!(ok);
+    assert!(
+        human.contains("paused") && human.contains(&format!("L{}", l.id)),
+        "{human}"
+    );
+}
+
+#[test]
+fn kill_accepts_t_prefix() {
+    let e = env();
+    let (ok, _) = cli(&e, &["kill", "T999"]);
+    assert!(!ok, "no such task");
+    let (ok, _) = cli(&e, &["kill", "nonsense"]);
+    assert!(!ok);
+    let (ok, out) = cli(&e, &["gc"]);
+    assert!(ok, "{out}");
+}

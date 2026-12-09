@@ -20,6 +20,9 @@ pub struct NewLaunch {
     pub resume_of: Option<i64>,
     /// Set for resumes, which reuse the earlier launch's directory.
     pub workdir: Option<PathBuf>,
+    /// Set for resumes: the earlier launch's worktree and branch.
+    pub worktree: Option<PathBuf>,
+    pub branch: Option<String>,
     /// Set for resumes, which continue the earlier session.
     pub session_id: Option<String>,
     pub requester: String,
@@ -71,8 +74,9 @@ impl Store {
     pub fn insert_launch(&self, l: NewLaunch) -> Result<LaunchInfo> {
         self.conn.execute(
             "INSERT INTO launches(task_id, thread_id, kind, repo_id, mode, hop, status, workdir,
-                                  session_id, resume_of, prompt, created_at, requester)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12)",
+                                  session_id, resume_of, prompt, created_at, requester,
+                                  worktree, branch)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 l.task_id,
                 l.thread_id,
@@ -85,7 +89,9 @@ impl Store {
                 l.resume_of,
                 l.prompt,
                 now_ms(),
-                l.requester
+                l.requester,
+                l.worktree.as_deref().map(s),
+                l.branch
             ],
         )?;
         self.launch(self.conn.last_insert_rowid())
@@ -152,6 +158,24 @@ impl Store {
             |r| r.get(0),
         )?;
         Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    /// Forget a worktree that `gc` removed.
+    pub fn clear_worktree(&self, worktree: &Path) -> Result<()> {
+        self.conn.execute(
+            "UPDATE launches SET worktree = NULL WHERE worktree = ?1",
+            [s(worktree)],
+        )?;
+        Ok(())
+    }
+
+    /// Finished launches whose worktree or session is still kept at `now`.
+    pub fn kept_launches(&self, now: i64) -> Result<Vec<LaunchInfo>> {
+        self.launches_where(
+            "status NOT IN ('queued', 'running') AND keep_until > ?1
+             AND (worktree IS NOT NULL OR session_id IS NOT NULL) ORDER BY id",
+            [now],
+        )
     }
 
     pub fn set_launch_queued(&self, id: i64, reason: &str) -> Result<()> {

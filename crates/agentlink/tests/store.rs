@@ -240,6 +240,8 @@ fn new_launch(t: &TaskInfo, repo_id: i64) -> NewLaunch {
         prompt: "go".into(),
         resume_of: None,
         workdir: None,
+        worktree: None,
+        branch: None,
         session_id: None,
         requester: "claude@app#1".into(),
     }

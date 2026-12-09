@@ -21,7 +21,7 @@ pub fn list() -> Value {
         ),
         tool(
             "list_agents",
-            "List the AI agents (Claude Code, Codex sessions) currently connected through agentlink, so you know who you can message or hand work to.",
+            "List the AI agents (Claude Code, Codex sessions) currently connected through agentlink, so you know who you can message or hand work to. `launchable` lists the kinds agentlink can start headless when none is connected.",
             s(json!({}), &[]),
         ),
         tool(
@@ -366,7 +366,16 @@ pub fn render(name: &str, data: &Value) -> String {
             .map(|t| {
                 let task = frame_task(&data["task"]);
                 let thread = t.iter().map(frame_message).collect::<Vec<_>>().join("\n\n");
-                format!("Task:\n{task}\n\nThread:\n{thread}")
+                let launches: Vec<String> = data["launches"]
+                    .as_array()
+                    .map(|ls| ls.iter().map(launch_line).collect())
+                    .unwrap_or_default();
+                let launches = if launches.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n\nHeadless launches:\n{}", launches.join("\n"))
+                };
+                format!("Task:\n{task}{launches}\n\nThread:\n{thread}")
             }),
         "list_tasks" => data.as_array().map(|tasks| {
             if tasks.is_empty() {
@@ -400,6 +409,23 @@ fn body(s: &str) -> String {
 }
 
 /// A task, whose title, instructions and result are peer-written, in one frame.
+/// One launch of a task, as `get_task` lists it (broker-written, not peer text).
+fn launch_line(l: &Value) -> String {
+    let s = |k: &str| l[k].as_str().unwrap_or_default().to_string();
+    format!(
+        "- L{} {} {} {}{} (log: {})",
+        l["id"],
+        s("kind"),
+        s("mode"),
+        s("status"),
+        l["reason"]
+            .as_str()
+            .map(|r| format!(": {r}"))
+            .unwrap_or_default(),
+        l["log_path"].as_str().unwrap_or("none"),
+    )
+}
+
 fn frame_task(t: &Value) -> String {
     let s = |k: &str| attr(t[k].as_str().unwrap_or_default());
     format!(

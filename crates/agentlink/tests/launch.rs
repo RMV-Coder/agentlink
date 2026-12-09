@@ -24,6 +24,8 @@ use serde_json::{Value, json};
 
 struct Ctl {
     stop: Arc<AtomicBool>,
+    /// The launch's command-line arguments.
+    args: Vec<String>,
     log: PathBuf,
     /// The launched agent's whoami, recorded by scripts that check it.
     whoami: Arc<Mutex<Option<Value>>>,
@@ -136,6 +138,7 @@ impl Spawner for FakeSpawner {
         let code = Arc::new(Mutex::new(None));
         let ctl = Ctl {
             stop: Arc::clone(&stop),
+            args: cmd.args.clone(),
             log: log.to_path_buf(),
             whoami: Arc::clone(&self.0.whoami),
         };
@@ -239,9 +242,13 @@ fn limits() -> LaunchLimits {
 }
 
 fn launch_env(sp: &FakeSpawner, l: LaunchLimits) -> Env {
+    launch_env_git(sp, l, Arc::new(FakeRunner::default()))
+}
+
+fn launch_env_git(sp: &FakeSpawner, l: LaunchLimits, git: Arc<FakeRunner>) -> Env {
     env_with(BrokerOpts {
         spawner: Arc::new(sp.clone()),
-        git: Arc::new(FakeRunner::default()),
+        git,
         gh: Arc::new(FakeRunner::default()),
         tick: Duration::from_millis(50),
         limits_override: Some(l),
@@ -501,6 +508,8 @@ fn hop_limit_refuses_launch() {
             prompt: "p".into(),
             resume_of: None,
             workdir: None,
+            worktree: None,
+            branch: None,
             session_id: None,
             requester: "claude@app#1".into(),
         })
@@ -615,4 +624,276 @@ fn plain_send_does_not_launch() {
     send(&mut claude, "codex", "no wake");
     std::thread::sleep(Duration::from_millis(300));
     assert!(sp.cmds().is_empty());
+}
+
+// ---- milestone 2, task 6: resume, kill, cancel, gc ----
+
+/// First run: record a Codex session id in the log and complete the task.
+/// A resumed run (`exec resume …`): answer the newest unread message.
+fn complete_then_answer() -> Script {
+    Arc::new(|c, ctl| {
+        if ctl.args.iter().any(|a| a == "resume") {
+            let m = inbox(c).last().unwrap()["id"].as_i64().unwrap();
+            c.call(&Request::Reply {
+                message_id: m,
+                body: "resumed and answering".into(),
+            })
+            .unwrap();
+            return 0;
+        }
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&ctl.log)
+            .unwrap();
+        writeln!(f, r#"{{"type":"thread.started","thread_id":"S1"}}"#).unwrap();
+        let id = first_task(c);
+        c.call(&Request::CompleteTask {
+            id,
+            result: json!("first pass"),
+            outcome: TaskStatus::Done,
+        })
+        .unwrap();
+        0
+    })
+}
+
+#[test]
+fn reply_resumes_launched_session() {
+    let sp = FakeSpawner::new(complete_then_answer());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("first launch exited", || {
+        store(&env)
+            .launches_for_task(t)
+            .unwrap()
+            .first()
+            .is_some_and(|l| l.status == LaunchStatus::Exited)
+    });
+    let first = store(&env).launches_for_task(t).unwrap().remove(0);
+    assert_eq!(first.session_id.as_deref(), Some("S1"));
+    let result = all_mail(&mut claude)
+        .into_iter()
+        .find(|m| m["task_id"] == t && m["msg_type"] == "result")
+        .unwrap();
+    claude
+        .call(&Request::Reply {
+            message_id: result["id"].as_i64().unwrap(),
+            body: "one more question".into(),
+        })
+        .unwrap();
+    wait_until("resumed answer", || {
+        has_mail(&mut claude, "resumed and answering")
+    });
+    let cmds = sp.cmds();
+    assert_eq!(cmds.len(), 2);
+    assert_eq!(cmds[1].args[0..3], ["exec", "resume", "S1"]);
+    assert!(cmds[1].args.last().unwrap().contains(&format!(
+        "claude@app#1 posted a new message in thread {}",
+        first.thread_id
+    )));
+    let ls = store(&env).launches_for_task(t).unwrap();
+    assert_eq!(ls.len(), 2);
+    assert_eq!(ls[1].resume_of, Some(first.id));
+    assert_eq!(ls[1].agent_id, first.agent_id, "the session keeps its id");
+}
+
+#[test]
+fn resume_skipped_when_agent_online() {
+    let sp = FakeSpawner::new(complete_then_answer());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let (mut codex, codex_id) = register(&env, AgentKind::Codex, 2);
+    let sent = send(
+        &mut codex,
+        "claude",
+        "hello from a session that is still here",
+    );
+    let thread = sent["thread_id"].as_i64().unwrap();
+    // As if that session had been launched and had finished, but it is online.
+    claude.call(&Request::SetPaused { paused: true }).unwrap();
+    let s = store(&env);
+    let repo = s.ensure_repo(&env.repo).unwrap();
+    let l = s
+        .insert_launch(NewLaunch {
+            task_id: None,
+            thread_id: thread,
+            kind: AgentKind::Codex,
+            repo_id: repo.id,
+            mode: LaunchMode::Read,
+            hop: 1,
+            prompt: "p".into(),
+            resume_of: None,
+            workdir: Some(env.repo.clone()),
+            worktree: None,
+            branch: None,
+            session_id: Some("S9".into()),
+            requester: "claude@app#1".into(),
+        })
+        .unwrap();
+    s.set_launch_agent(l.id, &codex_id).unwrap();
+    s.set_launch_ended(
+        l.id,
+        LaunchStatus::Exited,
+        None,
+        None,
+        Some(agentlink::model::now_ms() + 60_000),
+    )
+    .unwrap();
+    claude.call(&Request::SetPaused { paused: false }).unwrap();
+    let m = inbox(&mut claude)[0]["id"].as_i64().unwrap();
+    claude
+        .call(&Request::Reply {
+            message_id: m,
+            body: "you are online, no launch needed".into(),
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(sp.cmds().is_empty());
+    assert!(has_mail(&mut codex, "no launch needed"));
+}
+
+#[test]
+fn kill_ends_running_launch() {
+    let sp = FakeSpawner::new(hang());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("running", || {
+        launches(&env, LaunchStatus::Running).len() == 1
+    });
+    let mut human = Client::connect(&env.home).unwrap();
+    let killed = human.call(&Request::Kill { task_id: t }).unwrap();
+    let l = store(&env).launches_for_task(t).unwrap().remove(0);
+    assert_eq!(killed, json!([l.id]));
+    wait_until("killed", || {
+        store(&env).launch(l.id).unwrap().status == LaunchStatus::Killed
+    });
+    let task = store(&env).task(t).unwrap();
+    assert_eq!(task.status, TaskStatus::Failed);
+    assert_eq!(task.result.unwrap()["error"], "killed by agentlink kill");
+    wait_until("requester told", || {
+        all_mail(&mut claude)
+            .iter()
+            .any(|m| m["task_id"] == t && m["msg_type"] == "result")
+    });
+}
+
+#[test]
+fn kill_unknown_task_is_not_found() {
+    let sp = FakeSpawner::new(hang());
+    let env = launch_env(&sp, limits());
+    let mut human = Client::connect(&env.home).unwrap();
+    assert_eq!(
+        code_of(human.call(&Request::Kill { task_id: 99 })),
+        agentlink::wire::ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn cancel_kills_launch() {
+    let sp = FakeSpawner::new(hang());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("running", || {
+        launches(&env, LaunchStatus::Running).len() == 1
+    });
+    claude.call(&Request::CancelTask { id: t }).unwrap();
+    let l = store(&env).launches_for_task(t).unwrap().remove(0);
+    wait_until("killed", || {
+        store(&env).launch(l.id).unwrap().status == LaunchStatus::Killed
+    });
+    assert_eq!(task_status(&env, t), TaskStatus::Cancelled);
+}
+
+#[test]
+fn cancel_drops_queued_launch() {
+    let sp = FakeSpawner::new(hang());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    claude.call(&Request::SetPaused { paused: true }).unwrap();
+    let t = delegate(&mut claude, "codex", false);
+    claude.call(&Request::CancelTask { id: t }).unwrap();
+    let l = store(&env).launches_for_task(t).unwrap().remove(0);
+    assert_eq!(l.status, LaunchStatus::Killed);
+    claude.call(&Request::SetPaused { paused: false }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sp.cmds().is_empty());
+}
+
+#[test]
+fn gc_removes_expired_worktree_only() {
+    let sp = FakeSpawner::new(hang());
+    let git = Arc::new(FakeRunner::default());
+    let env = launch_env_git(&sp, limits(), Arc::clone(&git));
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    claude.call(&Request::SetPaused { paused: true }).unwrap();
+    let s = store(&env);
+    let repo = s.ensure_repo(&env.repo).unwrap();
+    let now = agentlink::model::now_ms();
+    let add = |name: &str, keep: i64| {
+        let wt = env.home.root.join("worktrees").join(name);
+        let l = s
+            .insert_launch(NewLaunch {
+                task_id: None,
+                thread_id: 0,
+                kind: AgentKind::Codex,
+                repo_id: repo.id,
+                mode: LaunchMode::Write,
+                hop: 1,
+                prompt: "p".into(),
+                resume_of: None,
+                workdir: None,
+                worktree: None,
+                branch: None,
+                session_id: None,
+                requester: "claude@app#1".into(),
+            })
+            .unwrap();
+        s.set_launch_running(l.id, &wt, Some(&wt), None, 1, &wt.join("log"), None)
+            .unwrap();
+        s.set_launch_ended(l.id, LaunchStatus::Exited, None, None, Some(keep))
+            .unwrap();
+        wt
+    };
+    let old = add("T1", now - 1000);
+    let fresh = add("T2", now + 60 * 60 * 1000);
+    let mut human = Client::connect(&env.home).unwrap();
+    let v = human.call(&Request::Gc).unwrap();
+    assert_eq!(v["worktrees_removed"], 1, "{v}");
+    assert_eq!(v["threads_pruned"], 0, "{v}");
+    let calls = git.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.contains("worktree remove --force") && c.contains(old.to_str().unwrap())),
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|c| c.contains(fresh.to_str().unwrap())),
+        "{calls:?}"
+    );
+    // Already removed: a second gc has nothing to do.
+    assert_eq!(human.call(&Request::Gc).unwrap()["worktrees_removed"], 0);
+}
+
+#[test]
+fn get_task_lists_launches_and_list_agents_launchable() {
+    let sp = FakeSpawner::new(hang());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("running", || {
+        launches(&env, LaunchStatus::Running).len() == 1
+    });
+    let v = claude.call(&Request::GetTask { id: t }).unwrap();
+    let ls = v["launches"].as_array().unwrap();
+    assert_eq!(ls.len(), 1);
+    assert_eq!(ls[0]["status"], "running");
+    assert!(ls[0]["log_path"].as_str().unwrap().ends_with("log.txt"));
+    let agents = claude.call(&Request::ListAgents).unwrap();
+    assert_eq!(agents["launchable"], json!(["claude", "codex"]));
+    sp.release_all();
 }

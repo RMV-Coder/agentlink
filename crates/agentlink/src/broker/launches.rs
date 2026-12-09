@@ -2,9 +2,8 @@
 //! the tick that admits and starts launches, and one supervisor thread per
 //! running process.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -14,8 +13,9 @@ use super::{Shared, State};
 use crate::config::Profile;
 use crate::launch::command::{CmdCtx, build, new_session_id};
 use crate::launch::spawn::{Child, Spawner};
+use crate::launch::workspace::remove_worktree;
 use crate::launch::workspace::{Prepared, prepare};
-use crate::launch::{Admit, admit, codex_session_id, task_prompt, wake_prompt};
+use crate::launch::{Admit, admit, codex_session_id, resume_prompt, task_prompt, wake_prompt};
 use crate::model::{
     AgentKind, LaunchInfo, LaunchMode, LaunchStatus, MsgType, TaskInfo, TaskKind, TaskStatus,
     now_ms,
@@ -29,18 +29,12 @@ pub const BROKER: &str = "agentlink";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const LOG_TAIL: usize = 2000;
 
-pub type SharedChild = Arc<Mutex<Box<dyn Child>>>;
-
 /// The launch machinery the broker carries (from `BrokerOpts`).
 pub struct Runtime {
     pub spawner: Arc<dyn Spawner>,
     pub git: Arc<dyn CommandRunner + Send + Sync>,
     pub gh: Arc<dyn CommandRunner + Send + Sync>,
     pub tick: Duration,
-    /// Running children, by launch id.
-    pub children: Mutex<HashMap<i64, SharedChild>>,
-    /// Launches stopped on purpose (`kill`, `cancel_task`).
-    pub stopped: Mutex<HashSet<i64>>,
 }
 
 fn profile(st: &State, mode: LaunchMode) -> Profile {
@@ -127,6 +121,8 @@ pub(crate) fn enqueue_task(
         prompt: task_prompt(task.id, &task.requester),
         resume_of: None,
         workdir: None,
+        worktree: None,
+        branch: None,
         session_id: None,
         requester: task.requester.clone(),
     })?))
@@ -174,6 +170,8 @@ pub(crate) fn enqueue_wake(
             prompt: wake_prompt(from),
             resume_of: None,
             workdir: None,
+            worktree: None,
+            branch: None,
             session_id: None,
             requester: from.to_string(),
         })?;
@@ -467,7 +465,6 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
         }
     };
     let pid = child.id();
-    let child = Arc::new(Mutex::new(child));
     {
         let st = shared.lock();
         let sid = new_sid.as_deref().or(l.session_id.as_deref());
@@ -483,42 +480,28 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
             eprintln!("agentlink broker: launch L{}: {e}", l.id);
         }
     }
-    rt.children
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(l.id, Arc::clone(&child));
     let timeout = Duration::from_secs(shared.lock().cfg.launch.timeout_min * 60);
     let s = Arc::clone(shared);
     let l = l.clone();
-    std::thread::spawn(move || supervise(&s, &l, &child, &log, timeout));
+    std::thread::spawn(move || supervise(&s, &l, child, &log, timeout));
 }
 
 fn supervise(
     shared: &Arc<Shared>,
     l: &LaunchInfo,
-    child: &Arc<Mutex<Box<dyn Child>>>,
+    mut child: Box<dyn Child>,
     log: &Path,
     timeout: Duration,
 ) {
     let poll = Duration::from_millis(500).min(shared.rt.tick.max(Duration::from_millis(10)));
     let started = Instant::now();
-    let lock_child = || {
-        child
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
     let (status, reason) = loop {
         if shared.is_shutting_down() {
             // The next broker marks it failed (`recover`).
             return;
         }
-        let stopped = shared
-            .rt
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&l.id);
-        match lock_child().try_wait() {
+        let stopped = shared.lock().stopped.contains(&l.id);
+        match child.try_wait() {
             Ok(Some(_)) if stopped => break (LaunchStatus::Killed, Some("killed".to_string())),
             Ok(Some(0)) => break (LaunchStatus::Exited, None),
             Ok(Some(code)) => {
@@ -528,11 +511,11 @@ fn supervise(
                 );
             }
             Ok(None) if stopped => {
-                let _ = lock_child().kill();
+                let _ = child.kill();
                 break (LaunchStatus::Killed, Some("killed".to_string()));
             }
             Ok(None) if started.elapsed() >= timeout => {
-                let _ = lock_child().kill();
+                let _ = child.kill();
                 break (
                     LaunchStatus::TimedOut,
                     Some(format!("timed out after {} min", timeout.as_secs() / 60)),
@@ -542,19 +525,14 @@ fn supervise(
             Err(e) => break (LaunchStatus::Failed, Some(format!("lost the process: {e}"))),
         }
     };
-    shared
-        .rt
-        .children
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&l.id);
     let text = std::fs::read(log)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let sid = (l.kind == AgentKind::Codex)
         .then(|| codex_session_id(&text))
         .flatten();
-    let st = shared.lock();
+    let mut st = shared.lock();
+    st.stopped.remove(&l.id);
     let keep = i64::try_from(st.cfg.launch.keep_days).unwrap_or(0) * DAY_MS;
     if let Err(e) = st.store.set_launch_ended(
         l.id,
@@ -590,4 +568,144 @@ pub fn run_ticker(shared: &Arc<Shared>) {
         tick(shared);
         std::thread::sleep(shared.rt.tick);
     }
+}
+
+/// Spec §7.3: a new message into the thread of a finished launch whose
+/// session can still be resumed (and isn't running anywhere) resumes it.
+pub(crate) fn maybe_resume(
+    st: &State,
+    from: &str,
+    from_hop: u32,
+    thread_id: i64,
+) -> Result<(), Fail> {
+    let Some(prev) = st.store.resumable_launch(thread_id, now_ms())? else {
+        return Ok(());
+    };
+    let Some(agent) = prev.agent_id.as_deref() else {
+        return Ok(());
+    };
+    if agent == from || st.registry.get(agent).is_some() {
+        return Ok(());
+    }
+    let busy = st
+        .store
+        .launches_with_status(LaunchStatus::Queued)?
+        .into_iter()
+        .chain(st.store.launches_with_status(LaunchStatus::Running)?)
+        .any(|l| l.thread_id == thread_id);
+    if busy {
+        return Ok(());
+    }
+    let hop = (from_hop + 1).max(prev.hop);
+    let max_hop = st.cfg.launch.max_hop;
+    if hop > max_hop {
+        note(
+            st,
+            from,
+            thread_id,
+            prev.task_id,
+            MsgType::Status,
+            format!("{agent}: not resumed"),
+            format!("{agent} was not resumed: hop limit ({max_hop}) reached"),
+            json!({}),
+        );
+        return Ok(());
+    }
+    st.store.insert_launch(NewLaunch {
+        task_id: prev.task_id,
+        thread_id,
+        kind: prev.kind,
+        repo_id: prev.repo_id,
+        mode: prev.mode,
+        hop,
+        prompt: resume_prompt(from, thread_id),
+        resume_of: Some(prev.id),
+        workdir: prev.workdir.clone(),
+        worktree: prev.worktree.clone(),
+        branch: prev.branch.clone(),
+        session_id: prev.session_id.clone(),
+        requester: from.to_string(),
+    })?;
+    Ok(())
+}
+
+/// Stop a task's launches: queued ones end now, running ones are killed by
+/// their supervisor. Returns the launch ids.
+pub(crate) fn stop_task_launches(st: &mut State, task_id: i64) -> Result<Vec<i64>, Fail> {
+    let mut ids = Vec::new();
+    for l in st.store.launches_for_task(task_id)? {
+        match l.status {
+            LaunchStatus::Queued => {
+                st.store.set_launch_ended(
+                    l.id,
+                    LaunchStatus::Killed,
+                    Some("killed"),
+                    None,
+                    None,
+                )?;
+                ids.push(l.id);
+            }
+            LaunchStatus::Running => {
+                st.stopped.insert(l.id);
+                ids.push(l.id);
+            }
+            _ => {}
+        }
+    }
+    Ok(ids)
+}
+
+/// `agentlink kill <task>`.
+pub(crate) fn kill(shared: &Shared, task_id: i64) -> Result<Vec<i64>, Fail> {
+    let mut st = shared.lock();
+    st.store.task(task_id)?;
+    let ids = stop_task_launches(&mut st, task_id)?;
+    if !ids.is_empty() {
+        let log = st
+            .store
+            .launches_for_task(task_id)?
+            .into_iter()
+            .rev()
+            .find_map(|l| l.log_path);
+        fail_task(&st, task_id, "killed by agentlink kill", log.as_deref());
+    }
+    drop(st);
+    shared.cond.notify_all();
+    Ok(ids)
+}
+
+/// `agentlink gc`: remove expired worktrees and prune old threads.
+pub(crate) fn gc(shared: &Shared) -> Result<serde_json::Value, Fail> {
+    let expired = {
+        let st = shared.lock();
+        let mut seen = std::collections::HashSet::new();
+        let mut v = Vec::new();
+        for l in st.store.expired_worktrees(now_ms())? {
+            if let Some(wt) = l.worktree.clone()
+                && seen.insert(wt.clone())
+            {
+                v.push((st.store.repo(l.repo_id)?, wt));
+            }
+        }
+        v
+    };
+    let mut removed = 0;
+    let mut cleared = Vec::new();
+    for (repo, wt) in expired {
+        match remove_worktree(&repo, &wt, shared.rt.git.as_ref()) {
+            Ok(()) => {
+                removed += 1;
+                cleared.push(wt);
+            }
+            // Already gone (removed by hand): just forget it.
+            Err(_) if !wt.exists() => cleared.push(wt),
+            Err(e) => eprintln!("agentlink broker: gc {}: {e:#}", wt.display()),
+        }
+    }
+    let st = shared.lock();
+    for wt in &cleared {
+        st.store.clear_worktree(wt)?;
+    }
+    let pruned = st.store.prune(now_ms(), st.cfg.launch.retention_days)?;
+    Ok(json!({ "worktrees_removed": removed, "threads_pruned": pruned }))
 }

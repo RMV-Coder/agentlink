@@ -137,10 +137,20 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
         ),
         Request::Ps => {
             let st = shared.lock();
+            let mut active = st
+                .store
+                .launches_with_status(crate::model::LaunchStatus::Running)?;
+            active.extend(
+                st.store
+                    .launches_with_status(crate::model::LaunchStatus::Queued)?,
+            );
+            active.sort_by_key(|l| l.id);
             Ok(json!({
                 "agents": st.store.online_agents()?,
                 "open_tasks": st.store.open_tasks()?,
                 "paused": st.store.get_flag("paused")?,
+                "launches": active,
+                "kept": st.store.kept_launches(crate::model::now_ms())?,
             }))
         }
         Request::ReposList => to_value(&shared.lock().store.list_repos()?),
@@ -159,6 +169,8 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
         Request::ReposSet { name, network } => {
             to_value(&shared.lock().store.set_repo_network(&name, network)?)
         }
+        Request::Kill { task_id } => to_value(&super::launches::kill(shared, task_id)?),
+        Request::Gc => super::launches::gc(shared),
         Request::SetPaused { paused } => {
             shared.lock().store.set_flag("paused", paused)?;
             Ok(json!({ "paused": paused }))
@@ -186,7 +198,7 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
         Request::Whoami => to_value(&st.store.agent(&me.id)?),
         Request::ListAgents => {
             let agents = st.store.online_agents()?;
-            Ok(json!({ "agents": agents, "launchable": Vec::<AgentKind>::new() }))
+            Ok(json!({ "agents": agents, "launchable": st.programs }))
         }
         Request::Send {
             to,
@@ -217,6 +229,9 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 task_id: None,
                 hop: me.hop,
             })?;
+            if thread_id.is_some() {
+                super::launches::maybe_resume(st, &me.id, me.hop, m.thread_id)?;
+            }
             if wake && to_agent.is_none() && st.programs.contains(&to_kind) {
                 super::launches::enqueue_wake(
                     st,
@@ -267,6 +282,7 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 task_id: orig.task_id,
                 hop: me.hop,
             })?;
+            super::launches::maybe_resume(st, &me.id, me.hop, m.thread_id)?;
             Ok(json!({ "message_id": m.id, "thread_id": m.thread_id }))
         }
         other => super::tasks::task_op(st, me, other),
@@ -357,7 +373,12 @@ fn register(
     };
     // After a reconnect, the session keeps its id (and so its mail and tasks)
     // unless another live connection holds it.
-    let reused = match previous_id {
+    // A resumed launch continues its session, so it keeps that agent's id too.
+    let resumed_id = match launch.as_ref().and_then(|l| l.resume_of) {
+        Some(prev) => st.store.launch(prev)?.agent_id,
+        None => None,
+    };
+    let reused = match previous_id.or(resumed_id.as_deref()) {
         Some(prev) if st.registry.get(prev).is_none() => {
             st.store.reuse_agent(prev, kind, repo.id, parent_pid)?
         }
