@@ -157,15 +157,11 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
             if let Some(m) = ctx.model {
                 args.extend(["-m".into(), m.to_string()]);
             }
-            args.extend([
-                "--json".into(),
-                "-C".into(),
-                path_str(ctx.workdir),
-                "-s".into(),
-                ctx.profile.codex_sandbox.clone(),
-                "--skip-git-repo-check".into(),
-            ]);
+            // `exec resume` takes neither `-C` nor `-s`: the directory is the
+            // process cwd and the sandbox a config override, for both forms.
+            args.extend(["--json".into(), "--skip-git-repo-check".into()]);
             for c in [
+                format!("sandbox_mode={}", lit(&ctx.profile.codex_sandbox)?),
                 "approval_policy=never".to_string(),
                 format!("mcp_servers.agentlink.command={}", lit(&exe)?),
                 "mcp_servers.agentlink.args=['mcp']".to_string(),

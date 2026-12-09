@@ -145,8 +145,8 @@ fn codex_write_args() {
     assert_eq!(cmd.args[0], "exec");
     assert_eq!(cmd.args.last().unwrap(), PROMPT);
     assert!(cmd.args.iter().any(|a| a == "--json"));
-    assert!(has_pair(&cmd, "-s", "workspace-write"));
-    assert!(has_pair(&cmd, "-C", d.0.to_str().unwrap()));
+    assert!(has_pair(&cmd, "-c", "sandbox_mode='workspace-write'"));
+    assert_eq!(cmd.cwd, d.0);
     assert!(has_pair(&cmd, "-c", "approval_policy=never"));
     assert!(has_pair(
         &cmd,
@@ -322,4 +322,28 @@ fn model_comes_from_config_when_set() {
     let mut c = ctx(AgentKind::Claude, &cfg.profiles.review, &d, None);
     c.model = Some("opus");
     assert!(has_pair(&build(&c, &[]).unwrap(), "--model", "opus"));
+}
+
+/// `codex exec resume` rejects `-C`, `-s` and `--sandbox` (seen live, codex-cli 0.147):
+/// the directory comes from the process cwd and the sandbox from `-c sandbox_mode`.
+#[test]
+fn codex_resume_uses_only_options_resume_accepts() {
+    let cfg = Config::default();
+    let d = dirs();
+    for resume in [None, Some("S1")] {
+        let cmd = build(&ctx(AgentKind::Codex, &cfg.profiles.write, &d, resume), &[]).unwrap();
+        for bad in ["-C", "-s", "--sandbox", "--cd"] {
+            assert!(
+                !cmd.args.iter().any(|a| a == bad),
+                "{bad} in {:?}",
+                cmd.args
+            );
+        }
+        assert!(
+            has_pair(&cmd, "-c", "sandbox_mode='workspace-write'"),
+            "{:?}",
+            cmd.args
+        );
+        assert_eq!(cmd.cwd, d.0);
+    }
 }

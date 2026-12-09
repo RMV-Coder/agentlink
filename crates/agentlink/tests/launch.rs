@@ -600,7 +600,7 @@ fn wake_message_launches_read_mode() {
     assert!(
         cmd.args
             .windows(2)
-            .any(|w| w[0] == "-s" && w[1] == "read-only")
+            .any(|w| w[0] == "-c" && w[1] == "sandbox_mode='read-only'")
     );
     assert!(
         cmd.args
