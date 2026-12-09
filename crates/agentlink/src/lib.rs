@@ -4,6 +4,7 @@
 pub mod broker;
 pub mod cli;
 pub mod client;
+pub mod hooks;
 pub mod ipc;
 pub mod mcp;
 pub mod model;

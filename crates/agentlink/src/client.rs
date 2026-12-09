@@ -62,6 +62,8 @@ impl Client {
             match Self::connect(home) {
                 Ok(c) => return Ok(c),
                 Err(e) if start.elapsed() >= Duration::from_secs(10) => {
+                    // Don't leave a late starter running unattended.
+                    let _ = child.kill();
                     return Err(e).context("the agentlink broker did not start within 10 s");
                 }
                 Err(_) => {

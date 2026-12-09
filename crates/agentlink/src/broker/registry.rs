@@ -69,6 +69,28 @@ impl Registry {
             .map(|(id, _)| id.clone())
     }
 
+    /// The agent whose host is the nearest of `ancestors`.
+    pub fn by_ancestors(&self, ancestors: &[u32]) -> Option<String> {
+        ancestors.iter().find_map(|pid| {
+            self.live
+                .iter()
+                .find(|(_, l)| l.parent_pid == *pid)
+                .map(|(id, _)| id.clone())
+        })
+    }
+
+    /// The only live agent of `kind` in `repo_id`, if exactly one.
+    pub fn sole(&self, kind: AgentKind, repo_id: i64) -> Option<String> {
+        let mut it = self
+            .live
+            .iter()
+            .filter(|(_, l)| l.kind == kind && l.repo_id == repo_id);
+        match (it.next(), it.next()) {
+            (Some((id, _)), None) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, agent_id: &str) -> Option<&Live> {
         self.live.get(agent_id)
     }

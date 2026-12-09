@@ -61,6 +61,9 @@ fn second_broker_gets_addr_in_use() {
 fn connect_or_spawn_starts_daemon() {
     let (_t, h) = home();
     let exe = Path::new(env!("CARGO_BIN_EXE_agentlink"));
+    // Warm up: Windows scans a freshly built exe on its first launch, which can
+    // take longer than the broker start timeout.
+    let _ = std::process::Command::new(exe).arg("--version").output();
     assert!(Client::connect(&h).is_err(), "no broker yet");
     let mut c = Client::connect_or_spawn_with(&h, exe).unwrap();
     assert_eq!(c.call(&Request::Ping).unwrap()["pong"], true);

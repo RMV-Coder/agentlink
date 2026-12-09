@@ -30,6 +30,13 @@ enum Command {
     },
     /// Run the MCP server on stdio (Claude Code / Codex start this).
     Mcp,
+    /// Hook entry point for Claude Code / Codex (installed by `agentlink install`).
+    Hook {
+        event: crate::hooks::HookEvent,
+        /// Which tool is calling (used when the session can't be found by process).
+        #[arg(long)]
+        tool: Option<String>,
+    },
 }
 
 pub fn run() -> ExitCode {
@@ -60,6 +67,11 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Err(e) => Err(e),
         },
+        Command::Hook { event, tool } => {
+            let tool = tool.and_then(|t| crate::model::AgentKind::parse(&t.to_ascii_lowercase()));
+            crate::hooks::run(home, event, tool);
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Mcp => {
             crate::mcp::run(home)?;
             Ok(ExitCode::SUCCESS)

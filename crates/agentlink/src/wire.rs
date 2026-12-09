@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::hooks::HookEvent;
 use crate::model::{AgentKind, Origin, TaskStatus};
 use crate::store::TaskRole;
 
@@ -105,6 +106,19 @@ pub enum Request {
     },
     CancelTask {
         id: i64,
+    },
+    /// From `agentlink hook`: which agent is this, and what mail should be shown?
+    HookPoll {
+        ancestor_pids: Vec<u32>,
+        cwd: PathBuf,
+        event: HookEvent,
+        #[serde(default)]
+        tool: Option<AgentKind>,
+        mark_pushed: bool,
+    },
+    /// Pause or resume hook pushes (and, in milestone 2, launches).
+    SetPaused {
+        paused: bool,
     },
 }
 

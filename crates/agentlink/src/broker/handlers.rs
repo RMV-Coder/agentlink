@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{Shared, State};
+use crate::hooks::{HookEvent, MAX_STOP_PUSHES};
 use crate::model::{AgentInfo, AgentKind, MsgType, Origin};
 use crate::store::{NewMessage, StoreError};
 use crate::wire::{ErrorCode, MAX_WAIT_MS, Request, Response};
@@ -105,6 +106,24 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             origin,
             launch_task,
         ),
+        Request::HookPoll {
+            ancestor_pids,
+            cwd,
+            event,
+            tool,
+            mark_pushed,
+        } => hook_poll(
+            &mut shared.lock(),
+            &ancestor_pids,
+            &cwd,
+            event,
+            tool,
+            mark_pushed,
+        ),
+        Request::SetPaused { paused } => {
+            shared.lock().store.set_flag("paused", paused)?;
+            Ok(json!({ "paused": paused }))
+        }
         Request::Wait {
             timeout_ms,
             thread_id,
@@ -305,6 +324,52 @@ fn wait(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .0;
     }
+}
+
+fn hook_poll(
+    st: &mut State,
+    ancestors: &[u32],
+    cwd: &Path,
+    event: HookEvent,
+    tool: Option<AgentKind>,
+    mark_pushed: bool,
+) -> Reply {
+    let paused = st.store.get_flag("paused")?;
+    let agent = st.registry.by_ancestors(ancestors).or_else(|| {
+        let kind = tool?;
+        let repo = st.store.repo_for_path(cwd).ok()??;
+        st.registry.sole(kind, repo.id)
+    });
+    let Some(agent) = agent else {
+        return Ok(json!({ "agent_id": null, "mail": [], "paused": paused }));
+    };
+    let mut mail = Vec::new();
+    if !paused {
+        match event {
+            HookEvent::Stop => {
+                let pushes = st.registry.get(&agent).map_or(0, |l| l.stop_pushes);
+                if pushes < MAX_STOP_PUSHES {
+                    mail = st.store.unpushed(&agent)?;
+                    if mark_pushed && !mail.is_empty() {
+                        let ids: Vec<i64> = mail.iter().map(|m| m.id).collect();
+                        st.store.mark_pushed(&ids)?;
+                        if let Some(l) = st.registry.get_mut(&agent) {
+                            l.stop_pushes += 1;
+                        }
+                    }
+                }
+            }
+            HookEvent::PromptSubmit | HookEvent::SessionStart => {
+                if event == HookEvent::PromptSubmit
+                    && let Some(l) = st.registry.get_mut(&agent)
+                {
+                    l.stop_pushes = 0;
+                }
+                mail = st.store.inbox(&agent, true, 200)?;
+            }
+        }
+    }
+    Ok(json!({ "agent_id": agent, "mail": mail, "paused": paused }))
 }
 
 /// Called once when a connection closes: the agent goes offline.

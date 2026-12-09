@@ -114,6 +114,18 @@ impl Store {
         Ok(rows)
     }
 
+    /// The known repo containing `path` (the deepest one if nested).
+    pub fn repo_for_path(&self, path: &Path) -> Result<Option<RepoInfo>> {
+        let Ok(path) = canonical(path) else {
+            return Ok(None);
+        };
+        Ok(self
+            .list_repos()?
+            .into_iter()
+            .filter(|r| path.starts_with(&r.path))
+            .max_by_key(|r| r.path.as_os_str().len()))
+    }
+
     /// Forget a known repo: it can no longer be addressed or launched into
     /// until a session registers there again. History is kept.
     pub fn remove_repo(&self, name: &str) -> Result<()> {
