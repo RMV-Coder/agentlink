@@ -251,7 +251,7 @@ pub fn commit_chat(wt: &Path, message: &str, git_runner: &dyn CommandRunner) -> 
     }
     git(git_runner, wt, &["add", "-A"])?;
     let mut args = identity(git_runner, wt);
-    args.extend_from_slice(&["commit", "-q", "--no-verify", "-m", message]);
+    args.extend_from_slice(&["commit", "-q", "-m", message]);
     git(git_runner, wt, &args)?;
     Ok(true)
 }
