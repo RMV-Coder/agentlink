@@ -111,13 +111,14 @@ pub fn uninstall(p: &Paths, runner: &dyn CommandRunner) -> Result<()> {
 /// Searches only `path`: on Windows, starting a bare program name also looks in
 /// the running executable's own folder, which would make agentlink find itself.
 pub fn find_on_path(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
-    let file = if cfg!(windows) {
-        format!("{program}.exe")
+    // On Windows npm installs tools as `.cmd` shims.
+    let files: Vec<String> = if cfg!(windows) {
+        vec![format!("{program}.exe"), format!("{program}.cmd")]
     } else {
-        program.to_string()
+        vec![program.to_string()]
     };
     std::env::split_paths(path)
-        .map(|d| d.join(&file))
+        .flat_map(|d| files.iter().map(move |f| d.join(f)))
         .find(|p| p.is_file())
 }
 

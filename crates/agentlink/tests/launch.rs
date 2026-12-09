@@ -1,0 +1,618 @@
+#![cfg(feature = "test-support")]
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use agentlink::broker::BrokerOpts;
+use agentlink::client::Client;
+use agentlink::config::LaunchLimits;
+use agentlink::launch::command::LaunchCmd;
+use agentlink::launch::spawn::{Child, Spawner};
+use agentlink::model::{AgentKind, LaunchInfo, LaunchMode, LaunchStatus, Origin, TaskStatus};
+use agentlink::paths::Home;
+use agentlink::runner::FakeRunner;
+use agentlink::store::{NewLaunch, Store};
+use agentlink::wire::Request;
+use common::*;
+use serde_json::{Value, json};
+
+// ---- a fake agent process: a thread that talks to the broker ----
+
+struct Ctl {
+    stop: Arc<AtomicBool>,
+    log: PathBuf,
+    /// The launched agent's whoami, recorded by scripts that check it.
+    whoami: Arc<Mutex<Option<Value>>>,
+}
+
+impl Ctl {
+    fn hang(&self) {
+        while !self.stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+type Script = Arc<dyn Fn(&mut Client, &Ctl) -> i32 + Send + Sync>;
+
+struct FakeChild {
+    pid: u32,
+    code: Arc<Mutex<Option<i32>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Child for FakeChild {
+    fn id(&self) -> u32 {
+        self.pid
+    }
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        Ok(*self.code.lock().unwrap())
+    }
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.stop.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct FakeSpawner(Arc<Inner>);
+
+struct Inner {
+    script: Script,
+    cmds: Mutex<Vec<LaunchCmd>>,
+    stops: Mutex<Vec<Arc<AtomicBool>>>,
+    fail: Mutex<Option<std::io::ErrorKind>>,
+    /// Register from this directory instead of the launch's workdir.
+    repo_override: Mutex<Option<PathBuf>>,
+    whoami: Arc<Mutex<Option<Value>>>,
+    next_pid: AtomicU32,
+}
+
+impl FakeSpawner {
+    fn new(script: Script) -> FakeSpawner {
+        FakeSpawner(Arc::new(Inner {
+            script,
+            cmds: Mutex::default(),
+            stops: Mutex::default(),
+            fail: Mutex::default(),
+            repo_override: Mutex::default(),
+            whoami: Arc::default(),
+            next_pid: AtomicU32::new(9000),
+        }))
+    }
+    fn cmds(&self) -> Vec<LaunchCmd> {
+        self.0.cmds.lock().unwrap().clone()
+    }
+    /// Let the `i`th spawned child (a hanging one) exit.
+    fn release(&self, i: usize) {
+        self.0.stops.lock().unwrap()[i].store(true, Ordering::SeqCst);
+    }
+    fn release_all(&self) {
+        for s in self.0.stops.lock().unwrap().iter() {
+            s.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        for s in self.stops.get_mut().unwrap().iter() {
+            s.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+fn env_of(cmd: &LaunchCmd, key: &str) -> String {
+    cmd.env_set
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+        .unwrap()
+}
+
+impl Spawner for FakeSpawner {
+    fn spawn(&self, cmd: &LaunchCmd, log: &std::path::Path) -> std::io::Result<Box<dyn Child>> {
+        self.0.cmds.lock().unwrap().push(cmd.clone());
+        if let Some(kind) = *self.0.fail.lock().unwrap() {
+            return Err(std::io::Error::from(kind));
+        }
+        std::fs::write(log, "fake agent started\n")?;
+        let home = Home::at(PathBuf::from(env_of(cmd, "AGENTLINK_HOME")));
+        let launch_id: i64 = env_of(cmd, "AGENTLINK_LAUNCH").parse().unwrap();
+        let kind = AgentKind::parse(&cmd.program).unwrap();
+        let repo = self
+            .0
+            .repo_override
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| cmd.cwd.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        self.0.stops.lock().unwrap().push(Arc::clone(&stop));
+        let code = Arc::new(Mutex::new(None));
+        let ctl = Ctl {
+            stop: Arc::clone(&stop),
+            log: log.to_path_buf(),
+            whoami: Arc::clone(&self.0.whoami),
+        };
+        let script = Arc::clone(&self.0.script);
+        let code2 = Arc::clone(&code);
+        std::thread::spawn(move || {
+            let mut c = Client::connect(&home).unwrap();
+            c.call(&Request::Register {
+                kind,
+                repo_path: repo,
+                parent_pid: 0,
+                origin: Origin::Launched,
+                launch_id: Some(launch_id),
+                previous_id: None,
+            })
+            .unwrap();
+            let rc = script(&mut c, &ctl);
+            drop(c);
+            *code2.lock().unwrap() = Some(rc);
+        });
+        Ok(Box::new(FakeChild {
+            pid: self.0.next_pid.fetch_add(1, Ordering::SeqCst),
+            code,
+            stop,
+        }))
+    }
+}
+
+// ---- scripts ----
+
+fn first_task(c: &mut Client) -> i64 {
+    inbox(c)
+        .iter()
+        .find_map(|m| m["task_id"].as_i64())
+        .expect("the launched agent has its task in its inbox")
+}
+
+fn complete() -> Script {
+    Arc::new(|c, _| {
+        let id = first_task(c);
+        c.call(&Request::CompleteTask {
+            id,
+            result: json!("all done"),
+            outcome: TaskStatus::Done,
+        })
+        .unwrap();
+        0
+    })
+}
+
+fn claim_and_complete() -> Script {
+    Arc::new(|c, ctl| {
+        *ctl.whoami.lock().unwrap() = Some(c.call(&Request::Whoami).unwrap());
+        let id = first_task(c);
+        c.call(&Request::UpdateTask {
+            id,
+            status: TaskStatus::Claimed,
+            note: None,
+        })
+        .unwrap();
+        c.call(&Request::CompleteTask {
+            id,
+            result: json!("claimed and done"),
+            outcome: TaskStatus::Done,
+        })
+        .unwrap();
+        0
+    })
+}
+
+fn exit_silently() -> Script {
+    Arc::new(|_, ctl| {
+        std::fs::write(&ctl.log, "fake agent: giving up without a word\n").unwrap();
+        1
+    })
+}
+
+fn hang() -> Script {
+    Arc::new(|_, ctl| {
+        ctl.hang();
+        0
+    })
+}
+
+fn reply_to_first() -> Script {
+    Arc::new(|c, _| {
+        let id = inbox(c)[0]["id"].as_i64().unwrap();
+        c.call(&Request::Reply {
+            message_id: id,
+            body: "woken and replying".into(),
+        })
+        .unwrap();
+        0
+    })
+}
+
+// ---- helpers ----
+
+fn limits() -> LaunchLimits {
+    LaunchLimits::default()
+}
+
+fn launch_env(sp: &FakeSpawner, l: LaunchLimits) -> Env {
+    env_with(BrokerOpts {
+        spawner: Arc::new(sp.clone()),
+        git: Arc::new(FakeRunner::default()),
+        gh: Arc::new(FakeRunner::default()),
+        tick: Duration::from_millis(50),
+        limits_override: Some(l),
+        programs_on_path: Some(vec![AgentKind::Claude, AgentKind::Codex]),
+        ..BrokerOpts::default()
+    })
+}
+
+fn store(env: &Env) -> Store {
+    Store::open(&env.home.db_path()).unwrap()
+}
+
+fn wait_until(what: &str, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn delegate(c: &mut Client, to: &str, write: bool) -> i64 {
+    c.call(&Request::DelegateTask {
+        to: to.into(),
+        title: "a job".into(),
+        instructions: "do the job".into(),
+        write,
+        repo: None,
+        base_branch: None,
+    })
+    .unwrap()["id"]
+        .as_i64()
+        .unwrap()
+}
+
+fn task_status(env: &Env, id: i64) -> TaskStatus {
+    store(env).task(id).unwrap().status
+}
+
+fn launches(env: &Env, status: LaunchStatus) -> Vec<LaunchInfo> {
+    store(env).launches_with_status(status).unwrap()
+}
+
+fn all_mail(c: &mut Client) -> Vec<Value> {
+    c.call(&Request::Inbox {
+        unread_only: false,
+        limit: 100,
+    })
+    .unwrap()
+    .as_array()
+    .unwrap()
+    .clone()
+}
+
+fn has_mail(c: &mut Client, needle: &str) -> bool {
+    all_mail(c).iter().any(|m| {
+        m["preview"].as_str().unwrap_or_default().contains(needle)
+            || m["subject"].as_str().unwrap_or_default().contains(needle)
+    })
+}
+
+// ---- tests ----
+
+#[test]
+fn task_to_offline_kind_launches_once() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("task done", || task_status(&env, t) == TaskStatus::Done);
+    let ls = store(&env).launches_for_task(t).unwrap();
+    assert_eq!(ls.len(), 1);
+    assert_eq!(ls[0].mode, LaunchMode::Read);
+    assert_eq!(ls[0].hop, 1);
+    let cmds = sp.cmds();
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].program, "codex");
+    let want = format!("mcp_servers.agentlink.env.AGENTLINK_LAUNCH='{}'", ls[0].id);
+    assert!(cmds[0].args.contains(&want), "{:?}", cmds[0].args);
+    assert!(
+        cmds[0]
+            .args
+            .last()
+            .unwrap()
+            .contains(&format!("task T{t} from claude@app#1"))
+    );
+    wait_until("result in requester inbox", || {
+        all_mail(&mut claude)
+            .iter()
+            .any(|m| m["task_id"] == t && m["msg_type"] == "result")
+    });
+    wait_until("launch exited", || {
+        store(&env).launch(ls[0].id).unwrap().status == LaunchStatus::Exited
+    });
+    let l = store(&env).launch(ls[0].id).unwrap();
+    assert!(l.keep_until.is_some());
+    assert_eq!(l.agent_id.as_deref(), Some("codex@app#1"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sp.cmds().len(), 1, "launched once");
+}
+
+#[test]
+fn launched_agent_belongs_to_task_repo_and_can_claim() {
+    let sp = FakeSpawner::new(claim_and_complete());
+    let elsewhere = tempfile::tempdir().unwrap();
+    *sp.0.repo_override.lock().unwrap() = Some(elsewhere.path().to_path_buf());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("task done", || task_status(&env, t) == TaskStatus::Done);
+    let who = sp.0.whoami.lock().unwrap().clone().unwrap();
+    assert_eq!(who["repo"], "app");
+    assert_eq!(who["origin"], "launched");
+    assert_eq!(
+        store(&env).task(t).unwrap().assignee.as_deref(),
+        who["id"].as_str()
+    );
+}
+
+#[test]
+fn exit_without_complete_fails_task() {
+    let sp = FakeSpawner::new(exit_silently());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("task failed", || task_status(&env, t) == TaskStatus::Failed);
+    let task = store(&env).task(t).unwrap();
+    let result = task.result.unwrap();
+    assert!(
+        result["log_tail"]
+            .as_str()
+            .unwrap()
+            .contains("giving up without a word"),
+        "{result}"
+    );
+    assert!(result["error"].as_str().is_some());
+    wait_until("failure notice", || {
+        all_mail(&mut claude)
+            .iter()
+            .any(|m| m["task_id"] == t && m["msg_type"] == "result")
+    });
+}
+
+#[test]
+fn spawn_error_fails_task() {
+    let sp = FakeSpawner::new(complete());
+    *sp.0.fail.lock().unwrap() = Some(std::io::ErrorKind::NotFound);
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("task failed", || task_status(&env, t) == TaskStatus::Failed);
+    let result = store(&env).task(t).unwrap().result.unwrap();
+    assert!(
+        result["error"].as_str().unwrap().contains("codex"),
+        "{result}"
+    );
+    let l = &store(&env).launches_for_task(t).unwrap()[0];
+    assert_eq!(l.status, LaunchStatus::Failed);
+}
+
+#[test]
+fn third_launch_queues_until_slot_frees() {
+    let sp = FakeSpawner::new(hang());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let ts: Vec<i64> = (0..3)
+        .map(|_| delegate(&mut claude, "codex", false))
+        .collect();
+    wait_until("two running", || {
+        launches(&env, LaunchStatus::Running).len() == 2
+    });
+    wait_until("third queued with reason", || {
+        launches(&env, LaunchStatus::Queued)
+            .first()
+            .is_some_and(|l| l.reason.as_deref() == Some("2 launches already running"))
+    });
+    assert_eq!(sp.cmds().len(), 2);
+    wait_until("queue notice", || {
+        has_mail(&mut claude, "2 launches already running")
+    });
+    sp.release(0);
+    wait_until("third running", || sp.cmds().len() == 3);
+    assert_eq!(
+        store(&env).launches_for_task(ts[2]).unwrap()[0].status,
+        LaunchStatus::Running
+    );
+    sp.release_all();
+}
+
+#[test]
+fn budget_queues_with_reason() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(
+        &sp,
+        LaunchLimits {
+            per_hour: 1,
+            ..limits()
+        },
+    );
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let a = delegate(&mut claude, "codex", false);
+    wait_until("first done", || task_status(&env, a) == TaskStatus::Done);
+    let b = delegate(&mut claude, "codex", false);
+    wait_until("second queued", || {
+        store(&env)
+            .launches_for_task(b)
+            .unwrap()
+            .first()
+            .is_some_and(|l| l.reason.as_deref() == Some("launch budget reached (1 per hour)"))
+    });
+    assert_eq!(sp.cmds().len(), 1);
+    wait_until("budget notice", || {
+        has_mail(&mut claude, "launch budget reached")
+    });
+}
+
+#[test]
+fn pause_queues_then_resume_starts() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    claude.call(&Request::SetPaused { paused: true }).unwrap();
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("queued while paused", || {
+        store(&env).launches_for_task(t).unwrap()[0]
+            .reason
+            .as_deref()
+            == Some("paused")
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(sp.cmds().is_empty());
+    claude.call(&Request::SetPaused { paused: false }).unwrap();
+    wait_until("done after resume", || {
+        task_status(&env, t) == TaskStatus::Done
+    });
+}
+
+#[test]
+fn hop_limit_refuses_launch() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(&sp, limits());
+    let (mut live, _) = register(&env, AgentKind::Claude, 1);
+    // A launch at hop 3 that has already finished, to register as.
+    live.call(&Request::SetPaused { paused: true }).unwrap();
+    let s = store(&env);
+    let repo = s.ensure_repo(&env.repo).unwrap();
+    let l = s
+        .insert_launch(NewLaunch {
+            task_id: None,
+            thread_id: 0,
+            kind: AgentKind::Claude,
+            repo_id: repo.id,
+            mode: LaunchMode::Read,
+            hop: 3,
+            prompt: "p".into(),
+            resume_of: None,
+            workdir: None,
+            session_id: None,
+            requester: "claude@app#1".into(),
+        })
+        .unwrap();
+    s.set_launch_ended(l.id, LaunchStatus::Exited, None, None, None)
+        .unwrap();
+    live.call(&Request::SetPaused { paused: false }).unwrap();
+    let mut deep = Client::connect(&env.home).unwrap();
+    let me = deep
+        .call(&Request::Register {
+            kind: AgentKind::Claude,
+            repo_path: env.repo.clone(),
+            parent_pid: 0,
+            origin: Origin::Launched,
+            launch_id: Some(l.id),
+            previous_id: None,
+        })
+        .unwrap();
+    assert_eq!(me["origin"], "launched");
+    let t = delegate(&mut deep, "codex", false);
+    wait_until("hop notice", || has_mail(&mut deep, "hop limit (3)"));
+    assert!(has_mail(&mut deep, &format!("T{t} was not launched")));
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(sp.cmds().is_empty());
+    assert!(store(&env).launches_for_task(t).unwrap().is_empty());
+}
+
+#[test]
+fn grace_fallback_hands_over_unclaimed_task() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(
+        &sp,
+        LaunchLimits {
+            grace_min: 0,
+            ..limits()
+        },
+    );
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let (mut codex, _) = register(&env, AgentKind::Codex, 2);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("handed over and done", || {
+        task_status(&env, t) == TaskStatus::Done
+    });
+    assert_eq!(sp.cmds().len(), 1);
+    assert!(has_mail(&mut codex, "was handed to a launched codex"));
+    let assignee = store(&env).task(t).unwrap().assignee.unwrap();
+    assert_ne!(assignee, "codex@app#1", "the live session didn't do it");
+}
+
+#[cfg(windows)]
+#[test]
+fn unsandboxed_write_queues_on_windows() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(&sp, limits());
+    let (mut codex, _) = register(&env, AgentKind::Codex, 1);
+    let t = delegate(&mut codex, "claude", true);
+    wait_until("queued for sandbox", || {
+        store(&env).launches_for_task(t).unwrap()[0]
+            .reason
+            .as_deref()
+            == Some(
+                "write tasks need a sandbox, which claude lacks on this platform (set allow_unsandboxed_write)",
+            )
+    });
+    assert_eq!(
+        store(&env).launches_for_task(t).unwrap()[0].mode,
+        LaunchMode::Write
+    );
+    assert!(sp.cmds().is_empty());
+}
+
+#[test]
+fn wake_message_launches_read_mode() {
+    let sp = FakeSpawner::new(reply_to_first());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    claude
+        .call(&Request::Send {
+            to: "codex".into(),
+            body: "are you there?".into(),
+            subject: Some("ping".into()),
+            thread_id: None,
+            wake: true,
+        })
+        .unwrap();
+    wait_until("reply", || has_mail(&mut claude, "woken and replying"));
+    let cmd = &sp.cmds()[0];
+    assert!(
+        cmd.args
+            .windows(2)
+            .any(|w| w[0] == "-s" && w[1] == "read-only")
+    );
+    assert!(
+        cmd.args
+            .last()
+            .unwrap()
+            .contains("because claude@app#1 sent you a message")
+    );
+    wait_until("wake launch exited", || {
+        !launches(&env, LaunchStatus::Exited).is_empty()
+    });
+    let l = launches(&env, LaunchStatus::Exited).remove(0);
+    assert_eq!(l.mode, LaunchMode::Read);
+    assert_eq!(l.task_id, None);
+}
+
+#[test]
+fn plain_send_does_not_launch() {
+    let sp = FakeSpawner::new(reply_to_first());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    send(&mut claude, "codex", "no wake");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sp.cmds().is_empty());
+}

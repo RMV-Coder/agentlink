@@ -22,11 +22,12 @@ pub struct NewLaunch {
     pub workdir: Option<PathBuf>,
     /// Set for resumes, which continue the earlier session.
     pub session_id: Option<String>,
+    pub requester: String,
 }
 
 const COLS: &str = "id, task_id, thread_id, kind, repo_id, mode, hop, status, reason, workdir,
                     worktree, branch, session_id, agent_id, resume_of, prompt, pid, log_path,
-                    created_at, started_at, ended_at, keep_until";
+                    created_at, started_at, ended_at, keep_until, requester";
 
 fn path(v: Option<String>) -> Option<PathBuf> {
     v.map(PathBuf::from)
@@ -58,6 +59,7 @@ fn row_launch(r: &Row<'_>) -> rusqlite::Result<LaunchInfo> {
         started_at: r.get(19)?,
         ended_at: r.get(20)?,
         keep_until: r.get(21)?,
+        requester: r.get(22)?,
     })
 }
 
@@ -69,8 +71,8 @@ impl Store {
     pub fn insert_launch(&self, l: NewLaunch) -> Result<LaunchInfo> {
         self.conn.execute(
             "INSERT INTO launches(task_id, thread_id, kind, repo_id, mode, hop, status, workdir,
-                                  session_id, resume_of, prompt, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11)",
+                                  session_id, resume_of, prompt, created_at, requester)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 l.task_id,
                 l.thread_id,
@@ -82,7 +84,8 @@ impl Store {
                 l.session_id,
                 l.resume_of,
                 l.prompt,
-                now_ms()
+                now_ms(),
+                l.requester
             ],
         )?;
         self.launch(self.conn.last_insert_rowid())
@@ -130,6 +133,25 @@ impl Store {
             return Err(StoreError::NotFound);
         }
         Ok(())
+    }
+
+    /// Take a slot: the launch counts as running (and against the budget)
+    /// while its workspace is prepared and the process starts.
+    pub fn mark_launch_started(&self, id: i64) -> Result<()> {
+        self.update_launch(
+            "UPDATE launches SET status = 'running', reason = NULL, started_at = ?2 WHERE id = ?1",
+            params![id, now_ms()],
+        )
+    }
+
+    /// Launches still queued or running.
+    pub fn active_launches(&self) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM launches WHERE status IN ('queued', 'running')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(usize::try_from(n).unwrap_or(0))
     }
 
     pub fn set_launch_queued(&self, id: i64, reason: &str) -> Result<()> {

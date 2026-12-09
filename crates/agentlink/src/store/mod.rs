@@ -124,6 +124,7 @@ CREATE TABLE launches (
     session_id TEXT,
     agent_id TEXT,
     resume_of INTEGER,
+    requester TEXT NOT NULL,
     prompt TEXT NOT NULL,
     pid INTEGER,
     log_path TEXT,

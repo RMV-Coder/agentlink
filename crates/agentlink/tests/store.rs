@@ -241,6 +241,7 @@ fn new_launch(t: &TaskInfo, repo_id: i64) -> NewLaunch {
         resume_of: None,
         workdir: None,
         session_id: None,
+        requester: "claude@app#1".into(),
     }
 }
 

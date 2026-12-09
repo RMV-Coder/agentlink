@@ -48,19 +48,19 @@ struct Session {
 /// Connect (starting a broker if needed) and register this session.
 fn register(home: &Home, kind: AgentKind, previous_id: Option<String>) -> Result<(Client, String)> {
     let mut c = Client::connect_or_spawn(home)?;
-    let launch_task = std::env::var("AGENTLINK_LAUNCH")
+    let launch_id = std::env::var("AGENTLINK_LAUNCH")
         .ok()
         .and_then(|t| t.parse().ok());
     let v = c.call(&Request::Register {
         kind,
         repo_path: repo_root(),
         parent_pid: procs::parent_pid(),
-        origin: if launch_task.is_some() {
+        origin: if launch_id.is_some() {
             Origin::Launched
         } else {
             Origin::Live
         },
-        launch_task,
+        launch_id,
         previous_id,
     })?;
     let id = v["id"].as_str().unwrap_or_default().to_string();

@@ -96,7 +96,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             repo_path,
             parent_pid,
             origin,
-            launch_task,
+            launch_id,
             previous_id,
         } => register(
             shared,
@@ -105,7 +105,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             &repo_path,
             parent_pid,
             origin,
-            launch_task,
+            launch_id,
             previous_id.as_deref(),
         ),
         Request::HookPoll {
@@ -193,7 +193,7 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
             body,
             subject,
             thread_id,
-            wake: _,
+            wake,
         } => {
             if let Some(t) = thread_id
                 && !st.store.in_thread(t, &me.id)?
@@ -217,6 +217,16 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 task_id: None,
                 hop: me.hop,
             })?;
+            if wake && to_agent.is_none() && st.programs.contains(&to_kind) {
+                super::launches::enqueue_wake(
+                    st,
+                    &me.id,
+                    me.hop,
+                    m.thread_id,
+                    to_kind,
+                    to_repo_id,
+                )?;
+            }
             Ok(json!({ "message_id": m.id, "thread_id": m.thread_id, "delivered_to": to_agent }))
         }
         Request::Inbox { unread_only, limit } => {
@@ -316,22 +326,34 @@ fn register(
     repo_path: &Path,
     parent_pid: u32,
     origin: Origin,
-    launch_task: Option<i64>,
+    launch_id: Option<i64>,
     previous_id: Option<&str>,
 ) -> Reply {
     let mut st = shared.lock();
     if let Some(me) = &conn.agent {
         return to_value(&st.store.agent(&me.id)?);
     }
-    let repo = st.store.ensure_repo(repo_path).map_err(|e| {
-        fail(
-            ErrorCode::Invalid,
-            format!("repo path {}: {e}", repo_path.display()),
-        )
-    })?;
-    let hop = match launch_task {
-        Some(t) => st.store.task(t).map(|t| t.hop + 1).unwrap_or(0),
-        None => 0,
+    // A launched agent belongs to its launch's repo, wherever it started.
+    let launch = match launch_id {
+        Some(id) => Some(
+            st.store
+                .launch(id)
+                .map_err(|_| fail(ErrorCode::NotFound, format!("no launch L{id}")))?,
+        ),
+        None => None,
+    };
+    let task_launch = launch.as_ref().and_then(|l| l.task_id);
+    let (repo, hop, origin) = match &launch {
+        Some(l) => (st.store.repo(l.repo_id)?, l.hop, Origin::Launched),
+        None => {
+            let repo = st.store.ensure_repo(repo_path).map_err(|e| {
+                fail(
+                    ErrorCode::Invalid,
+                    format!("repo path {}: {e}", repo_path.display()),
+                )
+            })?;
+            (repo, 0, origin)
+        }
     };
     // After a reconnect, the session keeps its id (and so its mail and tasks)
     // unless another live connection holds it.
@@ -345,13 +367,35 @@ fn register(
         Some(a) => a,
         None => {
             let a = st.store.create_agent(kind, repo.id, origin, parent_pid)?;
-            st.store.rebind_from_offline(&a, repo.id)?;
+            if task_launch.is_none() {
+                st.store.rebind_from_offline(&a, repo.id)?;
+            }
             a
         }
     };
-    st.registry
-        .bind(&agent.id, conn.id, kind, repo.id, parent_pid);
-    st.store.bind_unassigned(&agent, repo.id)?;
+    st.registry.bind(
+        &agent.id,
+        conn.id,
+        kind,
+        repo.id,
+        parent_pid,
+        launch.is_some(),
+    );
+    if let Some(l) = &launch {
+        st.store.set_launch_agent(l.id, &agent.id)?;
+        if let Some(t) = l.task_id {
+            let task = st.store.task(t)?;
+            if task.status == crate::model::TaskStatus::Open && task.assignee.is_none() {
+                let opener = st.store.task_message(t)?;
+                st.store
+                    .rebind_task_mail(opener.id, task.thread_id, &agent, repo.id)?;
+            }
+        }
+    }
+    // A task launch takes only its task's mail; others take what is waiting.
+    if task_launch.is_none() {
+        st.store.bind_unassigned(&agent, repo.id)?;
+    }
     conn.agent = Some(Me {
         id: agent.id.clone(),
         kind,

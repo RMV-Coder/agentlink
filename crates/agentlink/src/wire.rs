@@ -26,8 +26,9 @@ pub enum Request {
         repo_path: PathBuf,
         parent_pid: u32,
         origin: Origin,
+        /// Set by a launched agent (`$AGENTLINK_LAUNCH`): the launch it belongs to.
         #[serde(default)]
-        launch_task: Option<i64>,
+        launch_id: Option<i64>,
         /// The id this session had before a reconnect: reused if that agent is offline.
         #[serde(default)]
         previous_id: Option<String>,

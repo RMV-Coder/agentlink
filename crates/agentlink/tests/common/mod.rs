@@ -25,13 +25,21 @@ impl Drop for Env {
 }
 
 /// A broker on a background thread, a tempdir home and a tempdir "repo" named `app`.
+/// It never launches agents (no tool counts as installed).
 pub fn env() -> Env {
+    env_with(BrokerOpts {
+        programs_on_path: Some(Vec::new()),
+        ..BrokerOpts::default()
+    })
+}
+
+pub fn env_with(opts: BrokerOpts) -> Env {
     let home_dir = tempfile::tempdir().unwrap();
     let repo_dir = tempfile::tempdir().unwrap();
     let repo = repo_dir.path().join("app");
     std::fs::create_dir_all(&repo).unwrap();
     let home = Home::at(home_dir.path().to_path_buf());
-    let broker = spawn_in_thread(home.clone(), BrokerOpts::default()).unwrap();
+    let broker = spawn_in_thread(home.clone(), opts).unwrap();
     Env {
         home,
         repo,
@@ -53,7 +61,7 @@ pub fn register_in(env: &Env, repo: &Path, kind: AgentKind, pid: u32) -> (Client
             repo_path: repo.to_path_buf(),
             parent_pid: pid,
             origin: Origin::Live,
-            launch_task: None,
+            launch_id: None,
             previous_id: None,
         })
         .unwrap();

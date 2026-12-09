@@ -196,6 +196,8 @@ pub struct LaunchInfo {
     pub session_id: Option<String>,
     pub agent_id: Option<String>,
     pub resume_of: Option<i64>,
+    /// Who caused it (the task's requester, or the waking sender): gets the status notes.
+    pub requester: String,
     pub prompt: String,
     pub pid: Option<u32>,
     pub log_path: Option<PathBuf>,

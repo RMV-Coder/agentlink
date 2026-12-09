@@ -219,6 +219,7 @@ fn open_task(
     refs: Value,
 ) -> Result<TaskInfo, Fail> {
     let (to_agent, to_kind, to_repo_id) = resolve_target(st, &me.id, me.repo_id, to)?;
+    let unbound = to_agent.is_none();
     let task = st.store.insert_task(NewTask {
         thread_id: None,
         kind,
@@ -252,6 +253,9 @@ fn open_task(
         task_id: Some(task.id),
         hop: me.hop,
     })?;
+    if unbound && st.programs.contains(&to_kind) {
+        super::launches::enqueue_task(st, &task, to_kind, to_repo_id)?;
+    }
     Ok(task)
 }
 

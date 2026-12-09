@@ -223,6 +223,28 @@ impl Store {
         .ok_or(StoreError::NotFound)
     }
 
+    /// Hand a task's messages to a launched agent: the opener (whoever it was
+    /// bound to) and the thread's unread mail for that kind in that repo.
+    pub fn rebind_task_mail(
+        &self,
+        opener_id: i64,
+        thread_id: i64,
+        agent: &crate::model::AgentInfo,
+        repo_id: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET to_agent = ?2, pushed = 0, state = 'queued' WHERE id = ?1",
+            (opener_id, &agent.id),
+        )?;
+        self.conn.execute(
+            "UPDATE messages SET to_agent = ?2, pushed = 0
+             WHERE thread_id = ?1 AND state != 'read' AND to_kind = ?3 AND to_repo_id = ?4
+               AND from_agent != ?2 AND from_agent != 'agentlink'",
+            (thread_id, &agent.id, agent.kind.as_str(), repo_id),
+        )?;
+        Ok(())
+    }
+
     /// Bind one still-unaddressed message to `agent_id`.
     pub fn bind_message(&self, id: i64, agent_id: &str) -> Result<()> {
         self.conn.execute(
