@@ -6,7 +6,7 @@ use super::{Result, Store, StoreError, none_if_missing, not_found};
 use crate::model::{RepoInfo, now_ms};
 
 /// Canonical absolute path without the Windows `\\?\` verbatim prefix.
-pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     let p = std::fs::canonicalize(path)?;
     let s = p.to_string_lossy();
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {

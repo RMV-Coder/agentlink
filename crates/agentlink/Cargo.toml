@@ -24,6 +24,7 @@ directories = "5"
 interprocess = "2"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 clap = { version = "4", features = ["derive"] }
+toml_edit = "0.23"
 
 [dev-dependencies]
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }

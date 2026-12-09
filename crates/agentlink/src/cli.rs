@@ -6,6 +6,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::broker::{self, BrokerOpts};
+use crate::install;
 use crate::paths::Home;
 
 #[derive(Parser)]
@@ -30,6 +31,22 @@ enum Command {
     },
     /// Run the MCP server on stdio (Claude Code / Codex start this).
     Mcp,
+    /// Register agentlink with Claude Code and Codex (MCP server + hooks).
+    Install {
+        /// Don't ask for confirmation.
+        #[arg(long)]
+        yes: bool,
+        /// Only show what would change.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove everything `install` added.
+    Uninstall {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Check that everything is wired up.
+    Doctor,
     /// Hook entry point for Claude Code / Codex (installed by `agentlink install`).
     Hook {
         event: crate::hooks::HookEvent,
@@ -72,9 +89,69 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             crate::hooks::run(home, event, tool);
             Ok(ExitCode::SUCCESS)
         }
+        Command::Install { yes, dry_run } => {
+            let paths = install::Paths::detect()?;
+            println!("agentlink install will:");
+            for line in install::plan(&paths) {
+                println!("  - {line}");
+            }
+            if dry_run || !(yes || confirm("Proceed?")?) {
+                return Ok(ExitCode::SUCCESS);
+            }
+            install::install(&paths, &install::runner::RealRunner)?;
+            println!(
+                "
+Done. Next:"
+            );
+            println!("  - Restart any open Claude Code / Codex sessions so they load agentlink.");
+            println!(
+                "  - In Codex, run /hooks once and trust the agentlink hooks (Codex skips untrusted hooks)."
+            );
+            println!("  - Run `agentlink doctor` to check everything.");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Uninstall { yes } => {
+            let paths = install::Paths::detect()?;
+            if !(yes || confirm("Remove agentlink from Claude Code and Codex?")?) {
+                return Ok(ExitCode::SUCCESS);
+            }
+            install::uninstall(&paths, &install::runner::RealRunner)?;
+            println!("Removed. Backups of the edited files are next to them (*.agentlink-bak).");
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Doctor => {
+            let paths = install::Paths::detect()?;
+            let checks = install::doctor(&paths, &install::runner::RealRunner, &home);
+            let mut failed = false;
+            for c in &checks {
+                let mark = if c.ok {
+                    "✓"
+                } else if c.required {
+                    "✗"
+                } else {
+                    "!"
+                };
+                println!("{mark} {:<32} {}", c.name, c.detail);
+                failed |= c.required && !c.ok;
+            }
+            Ok(if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
         Command::Mcp => {
             crate::mcp::run(home)?;
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn confirm(question: &str) -> Result<bool> {
+    use std::io::Write;
+    print!("{question} [y/N] ");
+    std::io::stdout().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "YES"))
 }

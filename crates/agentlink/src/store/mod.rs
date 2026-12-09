@@ -12,6 +12,7 @@ use std::path::Path;
 use rusqlite::Connection;
 
 pub use messages::NewMessage;
+pub use repos::canonical as canonical_path;
 pub use tasks::{NewTask, TaskRole};
 
 #[derive(Debug, thiserror::Error)]
