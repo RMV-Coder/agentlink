@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+
+#[cfg(feature = "test-support")]
+pub mod fake;
 use std::path::{Path, PathBuf};
 
 use agentlink::broker::{BrokerHandle, BrokerOpts, spawn_in_thread};
