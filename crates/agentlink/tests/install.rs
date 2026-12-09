@@ -27,6 +27,7 @@ fn dirs() -> Dirs {
             claude_dir: claude,
             codex_dir: codex,
             exe: PathBuf::from(EXE),
+            agentlink_home: t.path().join("agentlink"),
         },
         _t: t,
     }
@@ -147,6 +148,33 @@ fn codex_config_keeps_other_tables() {
         doc["mcp_servers"]["agentlink"]["args"][0].as_str(),
         Some("mcp")
     );
+}
+
+#[test]
+fn install_writes_default_config_once() {
+    let d = dirs();
+    let cfg = d.paths.agentlink_home.join("agentlink.toml");
+    install(&d.paths, &FakeRunner::default()).unwrap();
+    let first = std::fs::read_to_string(&cfg).unwrap();
+    assert_eq!(first, agentlink::config::default_toml());
+    std::fs::write(&cfg, "[launch]\nper_hour = 4\n").unwrap();
+    install(&d.paths, &FakeRunner::default()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&cfg).unwrap(),
+        "[launch]\nper_hour = 4\n",
+        "a user's config is never overwritten"
+    );
+}
+
+#[test]
+fn plan_shows_launch_profile() {
+    let d = dirs();
+    let text = agentlink::install::plan(&d.paths).join("\n");
+    assert!(text.contains("Reviewers"), "{text}");
+    assert!(text.contains("network"), "{text}");
+    if cfg!(windows) {
+        assert!(text.contains("allow_unsandboxed_write"), "{text}");
+    }
 }
 
 /// Without this, `codex exec` cancels every agentlink call ("user cancelled

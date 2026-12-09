@@ -106,6 +106,21 @@ fn repos_add_and_rm() {
 }
 
 #[test]
+fn repos_set_network() {
+    let e = env();
+    let extra = tempfile::tempdir().unwrap();
+    let path = extra.path().join("api");
+    std::fs::create_dir_all(&path).unwrap();
+    cli_json(&e, &["repos", "add", path.to_str().unwrap(), "--json"]);
+    let on = cli_json(&e, &["repos", "set", "api", "network=on", "--json"]);
+    assert_eq!(on["network"], true);
+    let off = cli_json(&e, &["repos", "set", "api", "network=off", "--json"]);
+    assert_eq!(off["network"], false);
+    assert!(!cli(&e, &["repos", "set", "nope", "network=on"]).0);
+    assert!(!cli(&e, &["repos", "set", "api", "network=maybe"]).0);
+}
+
+#[test]
 fn tail_once_prints_new_messages() {
     let e = env();
     let (mut claude, _) = register(&e, AgentKind::Claude, 100);

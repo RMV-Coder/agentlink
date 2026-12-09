@@ -17,6 +17,8 @@ pub struct Paths {
     pub claude_dir: PathBuf,
     pub codex_dir: PathBuf,
     pub exe: PathBuf,
+    /// agentlink's own data dir (where `agentlink.toml` lives).
+    pub agentlink_home: PathBuf,
 }
 
 impl Paths {
@@ -36,6 +38,7 @@ impl Paths {
             claude_dir,
             codex_dir,
             exe,
+            agentlink_home: crate::paths::Home::resolve()?.root,
         })
     }
 }
@@ -71,12 +74,29 @@ pub fn plan(p: &Paths) -> Vec<String> {
             codex::hooks_path(p).display()
         ),
         "Each edited file is backed up once to <file>.agentlink-bak.".to_string(),
+        format!(
+            "agentlink: write the default launch profile to {} (kept if it exists):",
+            p.agentlink_home.join("agentlink.toml").display()
+        ),
+        "    Reviewers: read the repo and read-only git; no edits, no network.".to_string(),
+        "    Write tasks: edit, build and test in their own worktree on agentlink/<task>; no push."
+            .to_string(),
+        "    Headless agents never post to GitHub; network stays off unless `repos set <name> network=on`."
+            .to_string(),
+        "    No launch ever uses a permission-bypass flag.".to_string(),
+        if cfg!(windows) {
+            "    Claude Code has no sandbox on Windows; headless write tasks stay queued unless allow_unsandboxed_write = true."
+                .to_string()
+        } else {
+            "    Write tasks run inside each tool's sandbox.".to_string()
+        },
     ]
 }
 
 pub fn install(p: &Paths, runner: &dyn CommandRunner) -> Result<()> {
     claude::install(p, runner).context("configuring Claude Code")?;
     codex::install(p).context("configuring Codex")?;
+    crate::config::write_default_if_missing(&p.agentlink_home).context("writing agentlink.toml")?;
     Ok(())
 }
 

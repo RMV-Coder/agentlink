@@ -145,6 +145,10 @@ pub enum Request {
     ReposRm {
         name: String,
     },
+    ReposSet {
+        name: String,
+        network: bool,
+    },
 }
 
 fn yes() -> bool {

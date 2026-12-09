@@ -176,6 +176,49 @@ pub fn repos_add(home: &Home, path: &std::path::Path, json: bool) -> Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
+/// `agentlink repos set <name> network=on|off`.
+pub fn repos_set(home: &Home, name: &str, setting: &str, json: bool) -> Result<ExitCode> {
+    let network = match setting {
+        "network=on" => true,
+        "network=off" => false,
+        other => anyhow::bail!("unknown setting {other:?}: use network=on or network=off"),
+    };
+    let v = client(home)?.call(&Request::ReposSet {
+        name: name.to_string(),
+        network,
+    })?;
+    if json {
+        return print_json(&v);
+    }
+    let r: RepoInfo = serde_json::from_value(v)?;
+    println!(
+        "{}: network {} for headless agents",
+        r.name,
+        if r.network { "on" } else { "off" }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `agentlink config`: where the config is, what's in effect, and whether it's valid.
+pub fn config(home: &Home) -> Result<ExitCode> {
+    let path = crate::config::config_path(home);
+    println!("# {}", path.display());
+    match crate::config::Config::load(home) {
+        Ok(c) => {
+            if !path.exists() {
+                println!("# (no file: these are the defaults; `agentlink install` writes them)");
+            }
+            print!("{}", toml::to_string_pretty(&c)?);
+            println!("# valid");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            println!("# INVALID: {e:#}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
 pub fn repos_rm(home: &Home, name: &str) -> Result<ExitCode> {
     client(home)?.call(&Request::ReposRm {
         name: name.to_string(),

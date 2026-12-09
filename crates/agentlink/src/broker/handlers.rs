@@ -156,6 +156,9 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             shared.lock().store.remove_repo(&name)?;
             Ok(json!({ "removed": name }))
         }
+        Request::ReposSet { name, network } => {
+            to_value(&shared.lock().store.set_repo_network(&name, network)?)
+        }
         Request::SetPaused { paused } => {
             shared.lock().store.set_flag("paused", paused)?;
             Ok(json!({ "paused": paused }))

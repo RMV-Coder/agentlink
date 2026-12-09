@@ -78,6 +78,8 @@ enum Command {
         #[command(subcommand)]
         action: ReposCmd,
     },
+    /// Show the launch limits and permission profiles in effect (agentlink.toml).
+    Config,
     /// Hook entry point for Claude Code / Codex (installed by `agentlink install`).
     Hook {
         event: crate::hooks::HookEvent,
@@ -102,6 +104,13 @@ enum ReposCmd {
     },
     /// Forget a known repo.
     Rm { name: String },
+    /// Change a repo setting: `network=on` or `network=off` (headless agents only).
+    Set {
+        name: String,
+        setting: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub fn run() -> ExitCode {
@@ -197,7 +206,13 @@ Done. Next:"
             ReposCmd::List { json } => human::repos_list(&home, json),
             ReposCmd::Add { path, json } => human::repos_add(&home, &path, json),
             ReposCmd::Rm { name } => human::repos_rm(&home, &name),
+            ReposCmd::Set {
+                name,
+                setting,
+                json,
+            } => human::repos_set(&home, &name, &setting, json),
         },
+        Command::Config => human::config(&home),
         Command::Mcp => {
             crate::mcp::run(home)?;
             Ok(ExitCode::SUCCESS)

@@ -4,6 +4,7 @@
 pub mod broker;
 pub mod cli;
 pub mod client;
+pub mod config;
 pub mod hooks;
 pub mod human;
 pub mod install;
@@ -12,5 +13,6 @@ pub mod mcp;
 pub mod model;
 pub mod paths;
 pub mod procs;
+pub mod runner;
 pub mod store;
 pub mod wire;
