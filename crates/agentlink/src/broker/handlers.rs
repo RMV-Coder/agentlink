@@ -1,37 +1,316 @@
 //! Request dispatch: one function per broker operation.
 
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::Shared;
-use crate::wire::{ErrorCode, Request, Response};
+use super::{Shared, State};
+use crate::model::{AgentInfo, AgentKind, MsgType, Origin};
+use crate::store::{NewMessage, StoreError};
+use crate::wire::{ErrorCode, MAX_WAIT_MS, Request, Response};
 
 /// Per-connection state.
 #[derive(Debug)]
 pub struct Conn {
     pub id: u64,
+    /// Set by `Register`.
+    pub agent: Option<Me>,
+}
+
+/// The agent a connection registered as.
+#[derive(Debug, Clone)]
+pub struct Me {
+    pub id: String,
+    pub kind: AgentKind,
+    pub repo_id: i64,
+    /// Hop count for anything this agent causes (0 for live sessions).
+    pub hop: u32,
 }
 
 impl Conn {
     pub fn new(id: u64) -> Conn {
-        Conn { id }
+        Conn { id, agent: None }
     }
 }
 
-type Reply = Result<Value, (ErrorCode, String)>;
+pub(crate) type Fail = (ErrorCode, String);
+pub(crate) type Reply = Result<Value, Fail>;
 
-pub fn handle(shared: &Shared, _conn: &mut Conn, req: Request) -> Response {
-    let r: Reply = match req {
-        Request::Ping => Ok(json!({ "pong": true, "version": env!("CARGO_PKG_VERSION") })),
-        Request::Shutdown => {
-            shared.request_shutdown();
-            Ok(json!({ "shutting_down": true }))
+pub(crate) fn fail(code: ErrorCode, msg: impl Into<String>) -> Fail {
+    (code, msg.into())
+}
+
+impl From<StoreError> for Fail {
+    fn from(e: StoreError) -> Fail {
+        match e {
+            StoreError::NotFound => fail(ErrorCode::NotFound, "not found"),
+            StoreError::BodyTooLarge => {
+                fail(ErrorCode::BodyTooLarge, "message body exceeds 64 KiB")
+            }
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+                if f.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                fail(
+                    ErrorCode::NotFound,
+                    "referenced thread or task does not exist",
+                )
+            }
+            e => fail(ErrorCode::Internal, e.to_string()),
         }
-    };
+    }
+}
+
+pub(crate) fn to_value<T: Serialize>(v: &T) -> Reply {
+    serde_json::to_value(v).map_err(|e| fail(ErrorCode::Internal, e.to_string()))
+}
+
+fn me(conn: &Conn) -> Result<Me, Fail> {
+    conn.agent.clone().ok_or_else(|| {
+        fail(
+            ErrorCode::NotRegistered,
+            "this connection has not registered an agent",
+        )
+    })
+}
+
+pub fn handle(shared: &Shared, conn: &mut Conn, req: Request) -> Response {
+    let r = dispatch(shared, conn, req);
     match r {
         Ok(data) => Response::Ok { data },
         Err((code, message)) => Response::Err { code, message },
     }
 }
 
-/// Called once when a connection closes.
-pub fn disconnect(_shared: &Shared, _conn: &Conn) {}
+fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
+    match req {
+        Request::Ping => Ok(json!({ "pong": true, "version": env!("CARGO_PKG_VERSION") })),
+        Request::Shutdown => {
+            shared.request_shutdown();
+            Ok(json!({ "shutting_down": true }))
+        }
+        Request::Register {
+            kind,
+            repo_path,
+            parent_pid,
+            origin,
+            launch_task,
+        } => register(
+            shared,
+            conn,
+            kind,
+            &repo_path,
+            parent_pid,
+            origin,
+            launch_task,
+        ),
+        Request::Wait {
+            timeout_ms,
+            thread_id,
+            from,
+        } => wait(shared, &me(conn)?, timeout_ms, thread_id, from.as_deref()),
+        other => {
+            let me = me(conn)?;
+            let mut st = shared.lock();
+            st.registry.touch(&me.id);
+            let r = registered_op(&mut st, &me, other);
+            drop(st);
+            shared.cond.notify_all();
+            r
+        }
+    }
+}
+
+/// Operations that need a registered agent and only the state lock.
+fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
+    match req {
+        Request::Whoami => to_value(&st.store.agent(&me.id)?),
+        Request::ListAgents => {
+            let agents = st.store.online_agents()?;
+            Ok(json!({ "agents": agents, "launchable": Vec::<AgentKind>::new() }))
+        }
+        Request::Send {
+            to,
+            body,
+            subject,
+            thread_id,
+            wake: _,
+        } => {
+            let (to_agent, to_kind, to_repo_id) = resolve_target(st, me.repo_id, &to)?;
+            let m = st.store.insert_message(NewMessage {
+                thread_id,
+                from: me.id.clone(),
+                to_agent: to_agent.clone(),
+                to_kind,
+                to_repo_id,
+                msg_type: MsgType::Message,
+                subject,
+                body,
+                refs: json!({}),
+                task_id: None,
+                hop: me.hop,
+            })?;
+            Ok(json!({ "message_id": m.id, "thread_id": m.thread_id, "delivered_to": to_agent }))
+        }
+        Request::Inbox { unread_only, limit } => {
+            to_value(&st.store.inbox(&me.id, unread_only, limit.min(200))?)
+        }
+        Request::ReadMessage { id } => to_value(&st.store.read_message(id, &me.id)?),
+        Request::ReadThread { thread_id } => {
+            let msgs = st.store.thread(thread_id)?;
+            let mine = msgs
+                .iter()
+                .any(|m| m.from == me.id || m.to.as_deref() == Some(&me.id));
+            if !mine {
+                return Err(fail(ErrorCode::NotFound, "no such thread"));
+            }
+            st.store.mark_thread_read(thread_id, &me.id)?;
+            to_value(&st.store.thread(thread_id)?)
+        }
+        Request::Reply { message_id, body } => {
+            let orig = st.store.read_message(message_id, &me.id)?;
+            let other = if orig.to.as_deref() == Some(me.id.as_str()) {
+                orig.from.clone()
+            } else {
+                orig.to
+                    .clone()
+                    .ok_or_else(|| fail(ErrorCode::Invalid, "that message has no recipient yet"))?
+            };
+            let (to_kind, to_repo_id) = st.store.agent_route(&other)?;
+            let m = st.store.insert_message(NewMessage {
+                thread_id: Some(orig.thread_id),
+                from: me.id.clone(),
+                to_agent: Some(other),
+                to_kind,
+                to_repo_id,
+                msg_type: MsgType::Message,
+                subject: orig.subject.clone(),
+                body,
+                refs: json!({}),
+                task_id: orig.task_id,
+                hop: me.hop,
+            })?;
+            Ok(json!({ "message_id": m.id, "thread_id": m.thread_id }))
+        }
+        _ => Err(fail(ErrorCode::Invalid, "unsupported request")),
+    }
+}
+
+/// Resolve an address to `(bound agent, kind, repo id)`:
+/// `"codex"` (same repo), `"codex@repo"` (a known repo) or an agent id.
+pub(crate) fn resolve_target(
+    st: &State,
+    sender_repo_id: i64,
+    to: &str,
+) -> Result<(Option<String>, AgentKind, i64), Fail> {
+    if to.contains('#') {
+        let (kind, repo_id) = st
+            .store
+            .agent_route(to)
+            .map_err(|_| fail(ErrorCode::UnknownTarget, format!("no agent called {to}")))?;
+        return Ok((Some(to.to_string()), kind, repo_id));
+    }
+    let (kind_s, repo) = match to.split_once('@') {
+        Some((k, r)) => (k, Some(r)),
+        None => (to, None),
+    };
+    let kind = AgentKind::parse(kind_s)
+        .filter(|k| *k != AgentKind::Other)
+        .ok_or_else(|| {
+            fail(
+                ErrorCode::UnknownTarget,
+                format!("unknown agent kind {kind_s:?} (use claude or codex)"),
+            )
+        })?;
+    let repo_id = match repo {
+        None => sender_repo_id,
+        Some(name) => {
+            st.store
+                .repo_by_name(name)?
+                .ok_or_else(|| {
+                    fail(
+                        ErrorCode::UnknownRepo,
+                        format!("{name:?} is not a known repo"),
+                    )
+                })?
+                .id
+        }
+    };
+    Ok((st.registry.live(kind, repo_id), kind, repo_id))
+}
+
+fn register(
+    shared: &Shared,
+    conn: &mut Conn,
+    kind: AgentKind,
+    repo_path: &Path,
+    parent_pid: u32,
+    origin: Origin,
+    launch_task: Option<i64>,
+) -> Reply {
+    let mut st = shared.lock();
+    if let Some(me) = &conn.agent {
+        return to_value(&st.store.agent(&me.id)?);
+    }
+    let repo = st.store.ensure_repo(repo_path).map_err(|e| {
+        fail(
+            ErrorCode::Invalid,
+            format!("repo path {}: {e}", repo_path.display()),
+        )
+    })?;
+    let hop = match launch_task {
+        Some(t) => st.store.task(t).map(|t| t.hop + 1).unwrap_or(0),
+        None => 0,
+    };
+    let agent: AgentInfo = st.store.create_agent(kind, repo.id, origin, parent_pid)?;
+    st.registry
+        .bind(&agent.id, conn.id, kind, repo.id, parent_pid);
+    st.store.bind_unassigned(&agent, repo.id)?;
+    conn.agent = Some(Me {
+        id: agent.id.clone(),
+        kind,
+        repo_id: repo.id,
+        hop,
+    });
+    drop(st);
+    shared.cond.notify_all();
+    to_value(&agent)
+}
+
+fn wait(
+    shared: &Shared,
+    me: &Me,
+    timeout_ms: u64,
+    thread_id: Option<i64>,
+    from: Option<&str>,
+) -> Reply {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.min(MAX_WAIT_MS));
+    let mut st = shared.lock();
+    st.registry.touch(&me.id);
+    loop {
+        let hit = st.store.inbox(&me.id, true, 200)?.into_iter().find(|m| {
+            thread_id.is_none_or(|t| m.thread_id == t) && from.is_none_or(|f| m.from == f)
+        });
+        if let Some(m) = hit {
+            return to_value(&m);
+        }
+        let now = Instant::now();
+        if now >= deadline || shared.is_shutting_down() {
+            return Ok(Value::Null);
+        }
+        st = shared
+            .cond
+            .wait_timeout(st, deadline - now)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
+
+/// Called once when a connection closes: the agent goes offline.
+pub fn disconnect(shared: &Shared, conn: &Conn) {
+    let mut st = shared.lock();
+    if let Some(id) = st.registry.unbind_conn(conn.id) {
+        let _ = st.store.set_online(&id, false);
+    }
+}

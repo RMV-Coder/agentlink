@@ -2,10 +2,13 @@
 //! [`Request`] one way and a [`Response`] back.
 
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::model::{AgentKind, Origin};
 
 /// Largest frame either side accepts (1 MiB).
 pub const MAX_FRAME_LEN: u32 = 1024 * 1024;
@@ -15,7 +18,63 @@ pub const MAX_FRAME_LEN: u32 = 1024 * 1024;
 pub enum Request {
     Ping,
     Shutdown,
+    /// Bind this connection to a new agent (an MCP session).
+    Register {
+        kind: AgentKind,
+        repo_path: PathBuf,
+        parent_pid: u32,
+        origin: Origin,
+        #[serde(default)]
+        launch_task: Option<i64>,
+    },
+    Whoami,
+    ListAgents,
+    Send {
+        to: String,
+        body: String,
+        #[serde(default)]
+        subject: Option<String>,
+        #[serde(default)]
+        thread_id: Option<i64>,
+        #[serde(default)]
+        wake: bool,
+    },
+    Inbox {
+        #[serde(default = "yes")]
+        unread_only: bool,
+        #[serde(default = "default_limit")]
+        limit: u32,
+    },
+    ReadMessage {
+        id: i64,
+    },
+    ReadThread {
+        thread_id: i64,
+    },
+    Reply {
+        message_id: i64,
+        body: String,
+    },
+    /// Block until matching unread mail exists or the timeout (max 50 s) runs out.
+    Wait {
+        timeout_ms: u64,
+        #[serde(default)]
+        thread_id: Option<i64>,
+        #[serde(default)]
+        from: Option<String>,
+    },
 }
+
+fn yes() -> bool {
+    true
+}
+
+fn default_limit() -> u32 {
+    50
+}
+
+/// Longest a single `Wait` may block (below Codex's 60 s tool timeout).
+pub const MAX_WAIT_MS: u64 = 50_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

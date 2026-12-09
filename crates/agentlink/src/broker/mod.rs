@@ -2,6 +2,7 @@
 //! each), and exits on `Shutdown` or after `idle_exit` with no connections.
 
 mod handlers;
+pub mod registry;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -35,6 +36,7 @@ impl Default for BrokerOpts {
 /// Everything behind the one broker lock.
 pub struct State {
     pub store: Store,
+    pub registry: registry::Registry,
 }
 
 pub struct Shared {
@@ -52,6 +54,9 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutdown.load(Ordering::SeqCst)
     }
     pub fn request_shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
@@ -83,7 +88,10 @@ fn open_shared(home: &Home) -> Result<Arc<Shared>> {
     let store = Store::open(&home.db_path()).context("opening the agentlink database")?;
     store.reset_online()?;
     Ok(Arc::new(Shared {
-        state: Mutex::new(State { store }),
+        state: Mutex::new(State {
+            store,
+            registry: registry::Registry::default(),
+        }),
         cond: Condvar::new(),
         shutdown: AtomicBool::new(false),
         conns: AtomicUsize::new(0),

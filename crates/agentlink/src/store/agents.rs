@@ -53,6 +53,22 @@ impl Store {
             .map_err(not_found)
     }
 
+    /// An agent's kind and repo id, for routing.
+    pub fn agent_route(&self, id: &str) -> Result<(AgentKind, i64)> {
+        self.conn
+            .query_row(
+                "SELECT kind, repo_id FROM agents WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        AgentKind::parse(&r.get::<_, String>(0)?).unwrap_or(AgentKind::Other),
+                        r.get::<_, i64>(1)?,
+                    ))
+                },
+            )
+            .map_err(not_found)
+    }
+
     pub fn set_online(&self, id: &str, online: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE agents SET online = ?2, last_seen = ?3 WHERE id = ?1",
