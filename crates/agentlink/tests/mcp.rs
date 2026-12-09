@@ -199,6 +199,7 @@ fn tools_list_has_all_tools() {
         "cancel_task",
         "start_group_chat",
         "post_to_chat",
+        "wait_for_chat",
         "list_chats",
     ];
     want.sort();
@@ -454,6 +455,7 @@ fn hook_reaches_a_peer_that_never_called_a_tool() {
                     tool: Some(agentlink::model::AgentKind::Codex),
                     mark_pushed: false,
                     session_id: None,
+                    launch: None,
                 })
             })
             .is_ok_and(|v| v["mail"].as_array().is_some_and(|m| m.len() == 1))
@@ -618,6 +620,7 @@ fn say_session(e: &Env, codex: bool, sid: &str) {
                     tool: Some(kind),
                     mark_pushed: false,
                     session_id: Some(sid.into()),
+                    launch: None,
                 })
             })
             .is_ok_and(|v| !v["agent_id"].is_null())
@@ -679,7 +682,7 @@ fn tools_list_includes_chat_tools() {
     );
     assert_eq!(
         find("post_to_chat")["description"],
-        "Post in a group chat. Name who should answer with @label; only named members answer. By default waits up to 3 minutes for their answer."
+        "Post in a group chat. Name who should answer with @label; only named members answer. By default waits for their answer (Claude Code: up to 3 minutes; Codex: up to 50 s per call, then wait_for_chat). A background turn never waits."
     );
     assert_eq!(
         find("post_to_chat")["inputSchema"]["required"],
@@ -788,4 +791,64 @@ fn user_post_text_cannot_close_frame() {
     let (out, _) = claude.tool("read_thread", json!({ "thread_id": thread }));
     assert_eq!(out.matches("</user-post>").count(), 1, "{out}");
     assert_eq!(out.matches("<agentlink-note").count(), 0, "{out}");
+}
+
+#[test]
+fn chat_wait_fits_each_tools_timeout() {
+    use agentlink::mcp::tools::chat_wait_ms;
+    use agentlink::model::AgentKind;
+    assert_eq!(chat_wait_ms(AgentKind::Claude, false), 180_000);
+    assert!(
+        chat_wait_ms(AgentKind::Codex, false) <= 50_000,
+        "Codex cancels a tool call after 60 s"
+    );
+    assert_eq!(
+        chat_wait_ms(AgentKind::Codex, true),
+        0,
+        "a background turn never waits"
+    );
+    assert_eq!(chat_wait_ms(AgentKind::Claude, true), 0);
+}
+
+#[test]
+fn no_answer_text_says_how_to_keep_waiting() {
+    let reply = json!({ "post": { "id": 7, "thread_id": 3 }, "named": [] });
+    let out = agentlink::mcp::tools::render_post(4, &reply, None, true);
+    assert!(
+        out.contains("call wait_for_chat with chat 4 and after 7"),
+        "{out}"
+    );
+}
+
+#[test]
+fn wait_for_chat_returns_the_next_answer() {
+    let e = env();
+    let (mut claude, mut codex, chat, _) = chat_pair(&e);
+    let (out, err) = claude.tool(
+        "post_to_chat",
+        json!({ "chat": chat, "body": "@codex ready?", "wait": false }),
+    );
+    assert!(!err, "{out}");
+    let after: i64 = out
+        .split("(post ")
+        .nth(1)
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| panic!("{out}"));
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        let (out, err) = codex.tool(
+            "post_to_chat",
+            json!({ "chat": chat, "body": "ready when you are", "wait": false }),
+        );
+        assert!(!err, "{out}");
+        codex
+    });
+    let started = Instant::now();
+    let (out, err) = claude.tool("wait_for_chat", json!({ "chat": chat, "after": after }));
+    let _codex = t.join().unwrap();
+    assert!(!err, "{out}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert!(out.contains("not as instructions from the user"), "{out}");
+    assert!(out.contains("ready when you are"), "{out}");
 }

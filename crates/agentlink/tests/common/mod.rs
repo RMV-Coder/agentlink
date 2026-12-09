@@ -208,6 +208,7 @@ pub fn set_session(
             tool: Some(kind),
             mark_pushed: event == agentlink::hooks::HookEvent::Stop,
             session_id: Some(sid.into()),
+            launch: None,
         })
         .unwrap()
 }

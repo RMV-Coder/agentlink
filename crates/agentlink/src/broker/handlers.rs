@@ -122,6 +122,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             tool,
             mark_pushed,
             session_id,
+            launch,
         } => hook_poll(
             &mut shared.lock(),
             &HookCall {
@@ -131,6 +132,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
                 tool,
                 mark_pushed,
                 session_id: session_id.as_deref(),
+                launch,
             },
         ),
         Request::Log { thread_id, limit } => {
@@ -509,6 +511,8 @@ struct HookCall<'a> {
     /// prints nothing, e.g. a Stop after a hook-made continuation).
     mark_pushed: bool,
     session_id: Option<&'a str>,
+    /// The background launch the hook runs inside, if any.
+    launch: Option<i64>,
 }
 
 /// Shown instead of running a prompt typed while a background group-chat
@@ -518,21 +522,30 @@ pub const CHAT_GUARD: &str =
 
 fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
     let paused = st.store.get_flag("paused")?;
+    let from_launch = h.launch.is_some();
     let agent = h
         .session_id
-        .and_then(|s| st.registry.by_session(s, h.ancestors))
+        .and_then(|s| st.registry.by_session(s, h.ancestors, from_launch))
         .or_else(|| st.registry.by_ancestors(h.ancestors, h.tool))
         .or_else(|| {
             let kind = h.tool?;
             let repo = st.store.repo_for_path(h.cwd).ok()??;
             st.registry.sole(kind, repo.id)
-        });
+        })
+        // A background turn's hook never speaks for the user's window.
+        .filter(|a| !from_launch || st.registry.get(a).is_some_and(|l| l.launched));
+    // A background turn's own hooks (its tool loads the user's hook settings)
+    // are not the user's: they neither guard, reset the cap, nor take notices.
+    let background = from_launch
+        || agent
+            .as_ref()
+            .is_some_and(|a| st.registry.get(a).is_some_and(|l| l.launched));
     let Some(agent) = agent else {
         return Ok(
             json!({ "agent_id": null, "mail": [], "paused": paused, "notes": [], "block": null }),
         );
     };
-    if let Some(sid) = h.session_id {
+    if let Some(sid) = h.session_id.filter(|_| !background) {
         let known = st.registry.get(&agent).and_then(|l| l.session_id.clone());
         if known.as_deref() != Some(sid) {
             if let Some(l) = st.registry.get_mut(&agent) {
@@ -558,7 +571,7 @@ fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
             }
             None => true,
         };
-        if let Some(sid) = &sid {
+        if let Some(sid) = sid.as_ref().filter(|_| !background) {
             if by_user {
                 for m in st.store.member_for_session(sid)? {
                     st.store.reset_ai_deliveries(m.chat_id)?;
@@ -596,6 +609,7 @@ fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
         }
     }
     if h.event != HookEvent::Stop
+        && !background
         && let Some(sid) = &sid
     {
         for m in st.store.member_for_session(sid)? {

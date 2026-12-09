@@ -298,10 +298,11 @@ impl Store {
     }
 
     /// Worktrees past their keep time (or whose task was cancelled) that no
-    /// queued or running launch is using.
+    /// queued or running launch is using. A chat's worktree belongs to the
+    /// chat (`expired_chat_worktrees`), never to one of its launches.
     pub fn expired_worktrees(&self, now: i64) -> Result<Vec<LaunchInfo>> {
         self.launches_where(
-            "worktree IS NOT NULL AND status NOT IN ('queued', 'running')
+            "worktree IS NOT NULL AND chat_id IS NULL AND status NOT IN ('queued', 'running')
              AND (keep_until IS NULL OR keep_until < ?1
                   OR task_id IN (SELECT id FROM tasks WHERE status = 'cancelled'))
              AND worktree NOT IN (SELECT worktree FROM launches
@@ -348,7 +349,8 @@ impl Store {
                                AND k.status NOT IN ('done', 'failed', 'cancelled'))
                AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.thread_id = t.id
                                AND (l.status IN ('queued', 'running')
-                                    OR l.worktree IS NOT NULL))",
+                                    OR l.worktree IS NOT NULL))
+               AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.thread_id = t.id)",
             [cutoff],
         )?;
         tx.execute(

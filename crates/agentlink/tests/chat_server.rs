@@ -167,7 +167,10 @@ fn rejects_missing_token() {
     let (e, _r, _d) = chat_env();
     let s = server(&e);
     assert_eq!(http(&s, "GET", "/api/chats", None, &[], "").status, 401);
-    let wrong = format!("{}0", &s.token[..s.token.len() - 1]);
+    // One character off (never the token itself, whatever it ends with).
+    let last = if s.token.ends_with('0') { '1' } else { '0' };
+    let wrong = format!("{}{last}", &s.token[..s.token.len() - 1]);
+    assert_ne!(wrong, s.token);
     let r = http(
         &s,
         "GET",

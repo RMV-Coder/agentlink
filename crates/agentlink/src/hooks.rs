@@ -174,6 +174,9 @@ fn poll(
             mark_pushed: event == HookEvent::Stop && !extended,
             // (`false`: the broker marks nothing; the turn still ends.)
             session_id: input.session_id.clone(),
+            launch: std::env::var("AGENTLINK_LAUNCH")
+                .ok()
+                .and_then(|l| l.parse().ok()),
         })
         .ok()?;
     if extended {

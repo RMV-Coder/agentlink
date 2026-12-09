@@ -225,9 +225,41 @@ pub fn chat_branch(chat_id: i64) -> String {
     format!("agentlink/chat-{chat_id}")
 }
 
+/// `-c` flags naming agentlink as the committer when the repo has no
+/// identity configured (a commit would fail otherwise).
+fn identity(git_runner: &dyn CommandRunner, dir: &Path) -> Vec<&'static str> {
+    let set = git(git_runner, dir, &["config", "user.email"]).is_ok_and(|s| !s.trim().is_empty());
+    if set {
+        Vec::new()
+    } else {
+        vec![
+            "-c",
+            "user.name=agentlink",
+            "-c",
+            "user.email=agentlink@localhost",
+        ]
+    }
+}
+
+/// Commit everything in a chat worktree; `false` when there was nothing.
+pub fn commit_chat(wt: &Path, message: &str, git_runner: &dyn CommandRunner) -> Result<bool> {
+    if git(git_runner, wt, &["status", "--porcelain"])?
+        .trim()
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    git(git_runner, wt, &["add", "-A"])?;
+    let mut args = identity(git_runner, wt);
+    args.extend_from_slice(&["commit", "-q", "--no-verify", "-m", message]);
+    git(git_runner, wt, &args)?;
+    Ok(true)
+}
+
 /// Create a group chat's worktree on a new branch from a snapshot of the
-/// user's tree (`git stash create`: tracked changes, staged or not; the
-/// user's tree is not touched). Returns `(worktree, branch, base_commit)`.
+/// user's tree: an ordinary commit on top of `HEAD` holding the tracked
+/// changes, staged or not (`git stash create` makes the tree; the user's tree
+/// is not touched). Returns `(worktree, branch, base_commit)`.
 pub fn prepare_chat(
     chat_id: i64,
     repo: &RepoInfo,
@@ -236,9 +268,17 @@ pub fn prepare_chat(
 ) -> Result<(PathBuf, String, String)> {
     let wt = home.chat_worktree_dir(chat_id);
     let branch = chat_branch(chat_id);
-    let mut base = git(git_runner, &repo.path, &["stash", "create"])?
+    let stash = git(git_runner, &repo.path, &["stash", "create"])?
         .trim()
         .to_string();
+    let mut base = String::new();
+    if !stash.is_empty() {
+        let tree = format!("{stash}^{{tree}}");
+        let msg = format!("agentlink: snapshot of your working tree for chat C{chat_id}");
+        let mut args = identity(git_runner, &repo.path);
+        args.extend_from_slice(&["commit-tree", &tree, "-p", "HEAD", "-m", &msg]);
+        base = git(git_runner, &repo.path, &args)?.trim().to_string();
+    }
     if base.is_empty() {
         base = git(git_runner, &repo.path, &["rev-parse", "HEAD"])?
             .trim()

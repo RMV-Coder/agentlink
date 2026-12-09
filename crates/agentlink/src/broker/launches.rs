@@ -263,13 +263,25 @@ fn ensure_chat_worktree(shared: &Shared, l: &LaunchInfo, repo: &RepoInfo) -> any
     Ok(())
 }
 
-/// What a chat turn that ran in the chat's worktree changed there.
+/// What a chat turn that ran in the chat's worktree changed there. The
+/// turn's edits are committed to the chat's branch first.
 fn chat_stat(shared: &Shared, l: &LaunchInfo) -> Option<String> {
     let chat_id = l.chat_id?;
-    let chat = shared.lock().store.chat(chat_id).ok()?;
+    let (chat, label) = {
+        let st = shared.lock();
+        let label = l
+            .member_id
+            .and_then(|m| st.store.member(m).ok())
+            .map_or_else(|| l.kind.as_str().to_string(), |m| m.label);
+        (st.store.chat(chat_id).ok()?, label)
+    };
     let (wt, base) = (chat.worktree?, chat.base_commit?);
     if l.workdir.as_deref() != Some(wt.as_path()) {
         return None;
+    }
+    let msg = format!("agentlink: {label}'s turn in group chat C{chat_id}");
+    if let Err(e) = crate::launch::workspace::commit_chat(&wt, &msg, shared.rt.git.as_ref()) {
+        eprintln!("agentlink broker: chat {chat_id}: commit: {e:#}");
     }
     match crate::launch::workspace::chat_shortstat(&wt, &base, shared.rt.git.as_ref()) {
         Ok(s) => Some(s),
@@ -883,6 +895,14 @@ pub(crate) fn gc(shared: &Shared) -> Result<serde_json::Value, Fail> {
     };
     let mut chats_cleared = Vec::new();
     for (id, repo, wt) in chats {
+        // Nothing left in the worktree is lost: it goes on the branch first.
+        let msg = format!("agentlink: changes left in group chat C{id}'s worktree");
+        if wt.exists()
+            && let Err(e) = crate::launch::workspace::commit_chat(&wt, &msg, shared.rt.git.as_ref())
+        {
+            eprintln!("agentlink broker: gc {}: kept: {e:#}", wt.display());
+            continue;
+        }
         match remove_worktree(&repo, &wt, shared.rt.git.as_ref()) {
             Ok(()) => {
                 removed += 1;

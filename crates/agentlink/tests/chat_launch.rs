@@ -12,6 +12,7 @@ use agentlink::config::LaunchLimits;
 use agentlink::hooks::HookEvent;
 use agentlink::model::LaunchStatus;
 use agentlink::model::{AgentKind, DeliveryStatus};
+use agentlink::paths::Home;
 use agentlink::runner::FakeRunner;
 use agentlink::store::Store;
 use agentlink::wire::Request;
@@ -291,7 +292,7 @@ fn maybe_open_member_is_held_not_resumed() {
 }
 
 #[test]
-fn post_during_running_turn_starts_no_second_launch() {
+fn post_during_running_turn_waits_for_the_next_turn() {
     let sp = FakeSpawner::new(hang_then_answer());
     let (e, roots, _d) = env(&sp);
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
@@ -308,8 +309,10 @@ fn post_during_running_turn_starts_no_second_launch() {
             .iter()
             .any(|p| p.body == "late answer")
     });
-    std::thread::sleep(Duration::from_millis(400));
-    assert_eq!(sp.cmds().len(), 1);
+    // The second post was not part of the running turn: it is not marked
+    // answered by that turn's reply, and the next turn takes it.
+    eventually("a second turn for the later post", || sp.cmds().len() == 2);
+    sp.release_all();
 }
 
 #[test]
@@ -557,4 +560,129 @@ fn close_stops_running_chat_launch() {
             .is_empty()
     });
     assert!(store(&e).chat(id).unwrap().closed);
+}
+
+static HOOK_GO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The background turn's own UserPromptSubmit hook (agentlink's hooks are
+/// installed in the user's settings, which a launched `claude -p` loads).
+fn hook_then_answer() -> Script {
+    Arc::new(|c, ctl| {
+        while !HOOK_GO.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let v = Client::connect(&Home::at(ctl.home.clone()))
+            .unwrap()
+            .call(&Request::HookPoll {
+                ancestor_pids: vec![0],
+                cwd: ctl.cwd.clone(),
+                event: HookEvent::PromptSubmit,
+                tool: Some(AgentKind::Claude),
+                mark_pushed: false,
+                session_id: Some(CLAUDE_SID.into()),
+                launch: Some(ctl.launch_id),
+            })
+            .unwrap();
+        *ctl.whoami.lock().unwrap() = Some(v);
+        let chats = c
+            .call(&Request::ChatList {
+                include_closed: false,
+            })
+            .unwrap();
+        post(c, chats[0]["id"].as_i64().unwrap(), "from the background");
+        0
+    })
+}
+
+#[test]
+fn launch_hook_neither_blocks_nor_resets_cap() {
+    let sp = FakeSpawner::new(hook_then_answer());
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, false);
+    post(&mut user(&e), id, "@claude go");
+    eventually("the launch", || sp.cmds().len() == 1);
+    let s = store(&e);
+    s.bump_ai_deliveries(id).unwrap();
+    s.bump_ai_deliveries(id).unwrap();
+    HOOK_GO.store(true, std::sync::atomic::Ordering::SeqCst);
+    eventually("the hook ran", || sp.0.whoami.lock().unwrap().is_some());
+    let v = sp.0.whoami.lock().unwrap().clone().unwrap();
+    assert!(
+        v["block"].is_null(),
+        "a background turn never blocks itself: {v}"
+    );
+    assert_eq!(
+        s.chat(id).unwrap().ai_deliveries,
+        2,
+        "a background turn's prompt is not the user's"
+    );
+}
+
+#[test]
+fn write_turn_is_committed_on_the_chat_branch() {
+    let sp = FakeSpawner::new(write_then_answer("new.txt"));
+    let (e, roots, _d) = env(&sp);
+    std::fs::write(e.repo.join("a.txt"), "one\nuncommitted\n").unwrap();
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, true);
+    post(&mut user(&e), id, "@codex add a file");
+    let want = format!("codex changed agentlink/chat-{id}");
+    eventually("the branch line", || {
+        system_posts(&e, id).iter().any(|p| p.starts_with(&want))
+    });
+    let branch = format!("agentlink/chat-{id}");
+    let files = git(&e.repo, &["ls-tree", "-r", "--name-only", &branch]);
+    assert!(files.lines().any(|f| f == "new.txt"), "{files}");
+    assert_eq!(
+        git(&e.repo, &["show", &format!("{branch}:a.txt")]),
+        "one\nuncommitted",
+        "the snapshot of the user's tree is on the branch"
+    );
+    assert!(
+        git(&chat_wt(&e, id), &["status", "--porcelain"]).is_empty(),
+        "nothing is left uncommitted"
+    );
+    let base = store(&e).chat(id).unwrap().base_commit.unwrap();
+    let parents = git(&e.repo, &["rev-list", "--parents", "-n", "1", &base]);
+    assert_eq!(
+        parents.split_whitespace().count(),
+        2,
+        "the base is an ordinary one-parent commit: {parents}"
+    );
+    assert_eq!(git(&e.repo, &["status", "--porcelain"]), "M a.txt");
+}
+
+#[test]
+fn delivery_a_window_never_showed_resumes_once_it_is_idle() {
+    let sp = FakeSpawner::new(hang());
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, false);
+    let (_codex, _) = register(&e, AgentKind::Codex, 4242);
+    set_session(
+        &e,
+        4242,
+        AgentKind::Codex,
+        CODEX_SID,
+        HookEvent::PromptSubmit,
+    );
+    post(&mut user(&e), id, "@codex look");
+    // The turn ends on a Stop that shows nothing (a hook-made continuation).
+    Client::connect(&e.home)
+        .unwrap()
+        .call(&Request::HookPoll {
+            ancestor_pids: vec![4242],
+            cwd: e.repo.clone(),
+            event: HookEvent::Stop,
+            tool: Some(AgentKind::Codex),
+            mark_pushed: false,
+            session_id: Some(CODEX_SID.into()),
+            launch: None,
+        })
+        .unwrap();
+    eventually("a background turn after the idle time", || {
+        sp.cmds().len() == 1
+    });
+    sp.release_all();
 }

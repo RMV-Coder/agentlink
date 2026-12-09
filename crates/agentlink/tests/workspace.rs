@@ -332,16 +332,33 @@ fn review_branch_names_the_base_it_diffed_against() {
 // ---- group-chat worktree (M3) ----
 
 #[test]
-fn prepare_chat_uses_stash_snapshot() {
+fn prepare_chat_commits_stash_snapshot() {
     let f = fixture();
     let repo_s = f.repo.path.to_string_lossy().into_owned();
-    let git = FakeRunner::default().reply(&format!("git -C {repo_s} stash create"), 0, "abc123\n");
+    let git = FakeRunner::default()
+        .reply(&format!("git -C {repo_s} stash create"), 0, "abc123\n")
+        .reply(
+            &format!("git -C {repo_s} config user.email"),
+            0,
+            "me@example.com\n",
+        )
+        .reply(
+            &format!(
+                "git -C {repo_s} commit-tree abc123^{{tree}} -p HEAD -m \
+                 agentlink: snapshot of your working tree for chat C7"
+            ),
+            0,
+            "def456\n",
+        );
     let (wt, branch, base) = prepare_chat(7, &f.repo, &f.home, &git).unwrap();
     assert_eq!(wt, f.home.root.join("worktrees").join("C7"));
     assert_eq!(branch, "agentlink/chat-7");
-    assert_eq!(base, "abc123");
+    assert_eq!(
+        base, "def456",
+        "an ordinary commit on HEAD, not the stash commit"
+    );
     let want = format!(
-        "git -C {repo_s} worktree add -b agentlink/chat-7 {} abc123",
+        "git -C {repo_s} worktree add -b agentlink/chat-7 {} def456",
         wt.display()
     );
     assert!(git.calls().contains(&want), "{:?}", git.calls());

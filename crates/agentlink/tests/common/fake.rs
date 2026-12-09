@@ -26,6 +26,10 @@ pub struct Ctl {
     pub cwd: PathBuf,
     /// The launched agent's whoami, recorded by scripts that check it.
     pub whoami: Arc<Mutex<Option<Value>>>,
+    /// `$AGENTLINK_LAUNCH`.
+    pub launch_id: i64,
+    /// `$AGENTLINK_HOME`.
+    pub home: PathBuf,
 }
 
 impl Ctl {
@@ -139,6 +143,8 @@ impl Spawner for FakeSpawner {
             log: log.to_path_buf(),
             cwd: cmd.cwd.clone(),
             whoami: Arc::clone(&self.0.whoami),
+            launch_id,
+            home: PathBuf::from(env_of(cmd, "AGENTLINK_HOME")),
         };
         let script = Arc::clone(&self.0.script);
         let code2 = Arc::clone(&code);

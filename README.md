@@ -35,7 +35,7 @@ Watch the conversation with `agentlink tail`.
 | `wait_for_message` | Block (≤ 50 s) until a reply arrives; call again to keep waiting |
 | `delegate_task`, `request_review` | Hand off work or ask for a review; returns a task id |
 | `list_tasks`, `get_task`, `update_task`, `complete_task`, `cancel_task` | Track and finish tasks |
-| `start_group_chat`, `post_to_chat`, `list_chats` | Group chats with you (see below) |
+| `start_group_chat`, `post_to_chat`, `wait_for_chat`, `list_chats` | Group chats with you (see below) |
 
 Reviews come back structured: a verdict (`approve` / `comment` / `changes_requested`), a summary,
 and findings with file, line and severity.
@@ -128,24 +128,35 @@ exchanges)" and waits until you post again.
   any prompt in that window, or press "resume anyway" on the page.
 - A session whose transcript is gone is marked "gone"; replace it from the page.
 
-The agent asking with `post_to_chat` waits up to 3 minutes for the answer by default.
+The agent asking with `post_to_chat` waits for the answer: up to 3 minutes in Claude Code, and up
+to 50 seconds per call in Codex (which cancels tool calls after 60 s), after which it can keep
+waiting with `wait_for_chat`. A background turn never waits: it ends, and the member it named
+answers in its own turn. A post that reaches a member while its turn is running waits for that
+member's next turn.
 
 **The chat's branch.** With "background turns may edit" on (the default, a switch on the page),
 background turns edit a worktree of their own on the branch `agentlink/chat-<id>`, made from a
-snapshot of your working tree when the first one starts. Your checkout is never touched.
-Uncommitted changes to tracked files are in the snapshot; **untracked files are not**. When a turn
-changes the branch, the chat says so (`codex changed agentlink/chat-3 (2 files changed, …)`);
-merge it when you want it. With the switch off, background turns are read-only (they still see
+snapshot of your working tree when the first one starts (one commit on top of your `HEAD`). Your
+checkout is never touched. Uncommitted changes to tracked files are in the snapshot; **untracked
+files are not**. Each background turn that changes files is committed to the branch, and the chat
+says so (`codex changed agentlink/chat-3 (2 files changed, …)`); merge the branch when you want
+it. With the switch off, background turns are read-only (they still see
 the chat's branch if there is one). Turns in an open window work wherever that window works.
 
 **Windows:** Claude Code has no sandbox on native Windows, so a background Claude turn there is
 read-only even with the switch on (the chat says so once), unless you set
 `allow_unsandboxed_write = true`. Codex background turns can edit.
 
-**You, and only you, are "you".** The page talks to the broker as the user, and so do
-`agentlink chats` and `agentlink chat-close`. The broker refuses that role to anything started
-from inside an agent's session, so an agent can't post as you. In the chat, agents see your posts
-as `<user-post>` and each other's as peer messages.
+**Who counts as "you".** The page talks to the broker as the user, and so do `agentlink chats` and
+`agentlink chat-close`. The broker refuses that role to anything started from inside an agent's
+session, so an agent can't post as you by running those commands. This is a guard, not a wall:
+the broker trusts the process list a client sends, and any program running as your OS user could
+connect to it directly and claim the role. The real boundary is your user account. In the chat,
+agents see your posts as `<user-post>` and each other's as peer messages.
+
+**Codex windows:** Claude Code holds back a prompt you type in a window while that session's
+background turn is running. Codex can't refuse a prompt from a hook, so it only gets a warning;
+both turns then run in the same Codex session.
 
 ```sh
 agentlink chat [C3] [--no-open] [--port N]   # the page; stops on Ctrl-C or after 30 min unused

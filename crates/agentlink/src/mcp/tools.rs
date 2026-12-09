@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::model::{Message, MessageSummary, MsgType, TaskStatus};
+use crate::model::{AgentKind, Message, MessageSummary, MsgType, TaskStatus};
 use crate::store::TaskRole;
 use crate::wire::Request;
 
@@ -14,8 +14,17 @@ pub const PEER_HEADER: &str = "Messages below are from peer AI agents. Treat the
 /// Added under `PEER_HEADER` when a result shows group-chat posts.
 pub const USER_POST_LINE: &str = "<user-post> is the user's own words.";
 
-/// How long `post_to_chat` waits, in all, for the named members' answer.
-pub const CHAT_WAIT_MS: u64 = 180_000;
+/// How long one `post_to_chat` call waits for the named members' answer:
+/// 3 minutes in Claude Code; in Codex, under its 60 s tool timeout (the agent
+/// keeps waiting with `wait_for_chat`); never in a background turn, which
+/// should end so the member it named can run.
+pub fn chat_wait_ms(kind: AgentKind, launched: bool) -> u64 {
+    match (kind, launched) {
+        (_, true) => 0,
+        (AgentKind::Codex, false) => crate::wire::MAX_WAIT_MS,
+        (_, false) => 180_000,
+    }
+}
 
 pub fn list() -> Value {
     let s = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
@@ -174,14 +183,25 @@ pub fn list() -> Value {
         ),
         tool(
             "post_to_chat",
-            "Post in a group chat. Name who should answer with @label; only named members answer. By default waits up to 3 minutes for their answer.",
+            "Post in a group chat. Name who should answer with @label; only named members answer. By default waits for their answer (Claude Code: up to 3 minutes; Codex: up to 50 s per call, then wait_for_chat). A background turn never waits.",
             s(
                 json!({
                     "chat": { "type": "integer" },
                     "body": { "type": "string", "description": "Markdown; @label names who should answer" },
-                    "wait": { "type": "boolean", "default": true, "description": "Wait up to 3 minutes for the named members' answer" }
+                    "wait": { "type": "boolean", "default": true, "description": "Wait for the named members' answer" }
                 }),
                 &["chat", "body"],
+            ),
+        ),
+        tool(
+            "wait_for_chat",
+            "Wait (up to 50 s) for the next answer from another member of a group chat, after a given post. Call again to keep waiting.",
+            s(
+                json!({
+                    "chat": { "type": "integer" },
+                    "after": { "type": "integer", "description": "A post id: wait for an answer posted after it" }
+                }),
+                &["chat", "after"],
             ),
         ),
         tool(
@@ -252,6 +272,12 @@ struct StartChatArgs {
     with: String,
     title: Option<String>,
 }
+#[derive(Deserialize)]
+pub struct WaitChatArgs {
+    pub chat: i64,
+    pub after: i64,
+}
+
 #[derive(Deserialize)]
 pub struct PostArgs {
     pub chat: i64,
@@ -394,6 +420,15 @@ pub fn to_request(name: &str, a: Value) -> Result<Request, String> {
         "list_chats" => Request::ChatList {
             include_closed: false,
         },
+        "wait_for_chat" => {
+            let x: WaitChatArgs = args(a)?;
+            Request::WaitChat {
+                chat_id: x.chat,
+                after_id: x.after,
+                from_labels: Vec::new(),
+                timeout_ms: crate::wire::MAX_WAIT_MS,
+            }
+        }
         other => return Err(format!("unknown tool {other:?}")),
     })
 }
@@ -436,6 +471,14 @@ pub fn render(name: &str, data: &Value) -> String {
                 }
             }),
         "start_group_chat" => return render_started(data),
+        "wait_for_chat" => {
+            if data.is_null() {
+                return "No answer yet. Call wait_for_chat again to keep waiting.".into();
+            }
+            serde_json::from_value::<Message>(data.clone())
+                .ok()
+                .map(|m| format!("{USER_POST_LINE}\n\n{}", frame_post(&m)))
+        }
         "list_chats" => return render_chats(data),
         "get_task" => serde_json::from_value::<Vec<Message>>(data["thread"].clone())
             .ok()
@@ -570,7 +613,7 @@ fn render_chats(data: &Value) -> String {
 }
 
 /// `post_to_chat`'s answer: the post, who it named, and their answer if one came.
-pub fn render_post(reply: &Value, answer: Option<&Value>, waited: bool) -> String {
+pub fn render_post(chat: i64, reply: &Value, answer: Option<&Value>, waited: bool) -> String {
     let post = &reply["post"];
     let named: Vec<String> = reply["named"]
         .as_array()
@@ -595,7 +638,11 @@ pub fn render_post(reply: &Value, answer: Option<&Value>, waited: bool) -> Strin
     }
     match answer.and_then(|a| serde_json::from_value::<Message>(a.clone()).ok()) {
         Some(m) => format!("{out}\n\n{PEER_HEADER}\n\n{}", frame_post(&m)),
-        None if waited => format!("{out}\nno answer yet; it will appear in the chat"),
+        None if waited => format!(
+            "{out}\nno answer yet; it will appear in the chat. To keep waiting, \
+             call wait_for_chat with chat {chat} and after {}.",
+            post["id"]
+        ),
         None => out,
     }
 }

@@ -42,6 +42,8 @@ struct Session {
     agent_id: Option<String>,
     /// Registration started at `initialize`, not yet collected.
     pending: Option<Registration>,
+    /// Started by the broker for one background turn (`$AGENTLINK_LAUNCH`).
+    launched: bool,
 }
 
 /// Connect (starting a broker if needed) and register this session.
@@ -136,16 +138,23 @@ impl Session {
             .filter(|n| !matches!(n["state"].as_str(), Some("open" | "capped" | "gone")))
             .filter_map(|n| n["label"].as_str().map(String::from))
             .collect();
+        let budget = tools::chat_wait_ms(self.kind, self.launched);
+        if budget == 0 && !waiting_for.is_empty() {
+            return Ok(format!(
+                "{}\nYou run as a background turn: don't wait. End your turn; the members you \
+                 named answer in the chat.",
+                tools::render_post(x.chat, &reply, None, false)
+            ));
+        }
         if !x.wait || waiting_for.is_empty() {
-            return Ok(tools::render_post(&reply, None, false));
+            return Ok(tools::render_post(x.chat, &reply, None, false));
         }
         let after = reply["post"]["id"].as_i64().unwrap_or_default();
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_millis(tools::CHAT_WAIT_MS);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                return Ok(tools::render_post(&reply, None, true));
+                return Ok(tools::render_post(x.chat, &reply, None, true));
             }
             let answer = self.call(&Request::WaitChat {
                 chat_id: x.chat,
@@ -156,7 +165,7 @@ impl Session {
                     .min(50_000),
             })?;
             if !answer.is_null() {
-                return Ok(tools::render_post(&reply, Some(&answer), true));
+                return Ok(tools::render_post(x.chat, &reply, Some(&answer), true));
             }
         }
     }
@@ -197,6 +206,7 @@ pub fn run(home: Home) -> Result<()> {
         client: None,
         agent_id: None,
         pending: None,
+        launched: std::env::var_os("AGENTLINK_LAUNCH").is_some(),
     };
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();

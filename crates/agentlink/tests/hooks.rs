@@ -50,6 +50,7 @@ fn poll_as(
         tool: Some(tool),
         mark_pushed: event == HookEvent::Stop,
         session_id: session_id.map(Into::into),
+        launch: None,
     })
     .unwrap()
 }
@@ -301,6 +302,7 @@ fn poll_stop(e: &Env, ancestors: Vec<u32>, tool: AgentKind) -> Value {
             tool: Some(tool),
             mark_pushed: true,
             session_id: None,
+            launch: None,
         })
         .unwrap()
 }

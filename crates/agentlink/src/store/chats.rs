@@ -359,12 +359,14 @@ impl Store {
         )?)
     }
 
-    /// The member answered: its open deliveries in that chat are done.
+    /// The member answered: the deliveries it was given are done (a
+    /// background turn's, and those a hook showed). Posts that came while it
+    /// worked stay for its next turn.
     pub fn answer_deliveries(&self, chat_id: i64, member_id: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE chat_deliveries SET status = 'answered'
              WHERE chat_id = ?1 AND member_id = ?2
-               AND status IN ('pending','assigned','launched')",
+               AND (status = 'launched' OR (status = 'assigned' AND pushed = 1))",
             (chat_id, member_id),
         )?)
     }

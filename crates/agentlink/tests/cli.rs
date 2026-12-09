@@ -82,6 +82,7 @@ fn pause_then_hook_gets_nothing() {
             tool: None,
             mark_pushed: false,
             session_id: None,
+            launch: None,
         })
         .unwrap()
     };

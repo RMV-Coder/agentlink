@@ -136,23 +136,25 @@ impl Registry {
         }
     }
 
-    /// The live agent running session `session_id`.
     /// The live agent of a session. A background turn and the user's window
     /// can share one session: the one whose host is among `ancestors` wins.
-    pub fn by_session(&self, session_id: &str, ancestors: &[u32]) -> Option<String> {
-        let mut hits = self
+    /// Without that proof, a hook from a background launch (`from_launch`)
+    /// only matches a launched agent, and any other hook only a window's.
+    pub fn by_session(
+        &self,
+        session_id: &str,
+        ancestors: &[u32],
+        from_launch: bool,
+    ) -> Option<String> {
+        let hits: Vec<(&String, &Live)> = self
             .live
             .iter()
-            .filter(|(_, l)| l.session_id.as_deref() == Some(session_id));
-        let first = hits.next()?;
-        Some(
-            std::iter::once(first)
-                .chain(hits)
-                .find(|(_, l)| ancestors.contains(&l.parent_pid))
-                .unwrap_or(first)
-                .0
-                .clone(),
-        )
+            .filter(|(_, l)| l.session_id.as_deref() == Some(session_id))
+            .collect();
+        hits.iter()
+            .find(|(_, l)| ancestors.contains(&l.parent_pid) && l.launched == from_launch)
+            .or_else(|| hits.iter().find(|(_, l)| l.launched == from_launch))
+            .map(|(id, _)| (*id).clone())
     }
 
     pub fn get(&self, agent_id: &str) -> Option<&Live> {

@@ -122,6 +122,9 @@ pub enum Request {
         /// The host's session ID, from the hook's stdin.
         #[serde(default)]
         session_id: Option<String>,
+        /// `$AGENTLINK_LAUNCH`: the hook runs inside this background launch.
+        #[serde(default)]
+        launch: Option<i64>,
     },
     /// Claim the user role on this connection (`agentlink chat`, `chat-close`).
     /// Refused when `ancestor_pids` include a live agent's host.

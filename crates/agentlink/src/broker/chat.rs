@@ -335,16 +335,18 @@ fn held_line(label: &str) -> String {
 /// Move waiting deliveries on: to a window's hook, to a background turn, or
 /// leave them waiting (see `MemberState`).
 pub(crate) fn route(st: &State, now: Instant) -> Result<(), Fail> {
-    // Shown to nobody yet and its window went away: route it again.
+    // Shown to nobody yet, and its window went away or its turn ended
+    // without showing it: route it again (an idle window waits, then resumes).
     for d in st
         .store
         .deliveries_with_status(&[DeliveryStatus::Assigned])?
     {
-        let online = d
+        let busy = d
             .agent_id
             .as_deref()
-            .is_some_and(|a| st.registry.get(a).is_some());
-        if !d.pushed && !online {
+            .and_then(|a| st.registry.get(a))
+            .is_some_and(|l| !matches!(l.turn, super::registry::Turn::IdleSince(_)));
+        if !d.pushed && !busy {
             st.store.set_delivery(
                 d.id,
                 DeliveryStatus::Pending,
@@ -863,15 +865,24 @@ fn wait_chat(
     let mut st = shared.lock();
     let who = caller(&st, conn)?;
     may_see(&st, &who, chat_id)?;
+    let me = match &who {
+        Caller::Agent { id, .. } => Some(id.clone()),
+        Caller::User => None,
+    };
     loop {
+        // No labels: any other member's answer.
         let hit = st
             .store
             .posts_after(chat_id, after_id, 500)?
             .into_iter()
             .find(|p| {
-                p.refs["label"]
-                    .as_str()
-                    .is_some_and(|l| from_labels.iter().any(|f| f.eq_ignore_ascii_case(l)))
+                p.refs["label"].as_str().is_some_and(|l| {
+                    if from_labels.is_empty() {
+                        me.as_deref() != Some(p.from.as_str())
+                    } else {
+                        from_labels.iter().any(|f| f.eq_ignore_ascii_case(l))
+                    }
+                })
             });
         if let Some(p) = hit {
             return to_value(&p);
