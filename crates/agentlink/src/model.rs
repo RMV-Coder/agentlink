@@ -50,6 +50,15 @@ str_enum!(TaskStatus {
     Failed => "failed",
     Cancelled => "cancelled",
 });
+str_enum!(LaunchMode { Review => "review", Write => "write", Read => "read" });
+str_enum!(LaunchStatus {
+    Queued => "queued",
+    Running => "running",
+    Exited => "exited",
+    Failed => "failed",
+    Killed => "killed",
+    TimedOut => "timed_out",
+});
 str_enum!(Verdict { Approve => "approve", Comment => "comment", ChangesRequested => "changes_requested" });
 
 impl TaskStatus {
@@ -163,6 +172,37 @@ pub struct TaskInfo {
     pub hop: u32,
     pub created_at: i64,
     pub updated_at: i64,
+    /// What the broker fetched for a headless reviewer (PR metadata, diff or a pointer to it).
+    #[serde(default)]
+    pub context: Option<String>,
+}
+
+/// One headless start (or resume) of an agent by the broker (spec §7.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaunchInfo {
+    pub id: i64,
+    pub task_id: Option<i64>,
+    pub thread_id: i64,
+    pub kind: AgentKind,
+    pub repo_id: i64,
+    pub mode: LaunchMode,
+    pub hop: u32,
+    pub status: LaunchStatus,
+    /// Why it is queued, or why it failed.
+    pub reason: Option<String>,
+    pub workdir: Option<PathBuf>,
+    pub worktree: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub session_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub resume_of: Option<i64>,
+    pub prompt: String,
+    pub pid: Option<u32>,
+    pub log_path: Option<PathBuf>,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+    pub keep_until: Option<i64>,
 }
 
 /// Unix time in milliseconds.
