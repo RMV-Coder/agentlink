@@ -61,7 +61,7 @@ pub fn check_arg(a: &str) -> Result<()> {
 
 /// Variables from the host session that must not leak into a launched agent:
 /// a `claude -p` that inherits them fails to authenticate.
-fn scrubbed(host_env: &[(String, String)]) -> Vec<String> {
+pub fn host_session_vars(host_env: &[(String, String)]) -> Vec<String> {
     host_env
         .iter()
         .map(|(k, _)| k)
@@ -188,7 +188,7 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
         args,
         cwd: ctx.workdir.to_path_buf(),
         env_set,
-        env_remove: scrubbed(host_env),
+        env_remove: host_session_vars(host_env),
         files,
     })
 }

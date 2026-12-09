@@ -220,7 +220,60 @@ pub fn doctor(
         broker.map_or_else(|e| format!("{e:#}"), |_| "ok".into()),
         true,
     );
-    let (ok, d) = ran_ok(runner, "gh", &["auth", "status"]);
-    check("gh signed in (for reviews)", ok, d, false);
+    let (ok, _) = ran_ok(runner, "gh", &["auth", "status"]);
+    check(
+        "gh logged in",
+        ok,
+        if ok {
+            "ok (reviews of PRs)".into()
+        } else {
+            "run: gh auth login".into()
+        },
+        false,
+    );
+    // Run as a launched agent would be: without this session's variables.
+    let host_env: Vec<(String, String)> = std::env::vars().collect();
+    let scrub = crate::launch::command::host_session_vars(&host_env);
+    let ok = runner
+        .run_without("claude", &["auth", "status"], &scrub)
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .is_some_and(|v| v["loggedIn"] == true);
+    check(
+        "claude logged in",
+        ok,
+        if ok {
+            "ok".into()
+        } else {
+            "run: claude auth login".into()
+        },
+        false,
+    );
+    let (ok, _) = ran_ok(runner, "codex", &["login", "status"]);
+    check(
+        "codex logged in",
+        ok,
+        if ok {
+            "ok".into()
+        } else {
+            "run: codex login".into()
+        },
+        false,
+    );
+    let path = crate::config::config_path(home);
+    match crate::config::Config::load(home) {
+        Ok(_) => check(
+            "agentlink.toml",
+            true,
+            if path.exists() {
+                format!("valid ({})", path.display())
+            } else {
+                "valid (no file: defaults)".into()
+            },
+            false,
+        ),
+        Err(e) => check("agentlink.toml", false, format!("{e:#}"), true),
+    }
     out
 }

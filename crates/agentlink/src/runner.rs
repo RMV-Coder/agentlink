@@ -5,6 +5,12 @@ use std::process::{Command, Output};
 
 pub trait CommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<Output>;
+
+    /// Like `run`, without the named environment variables.
+    fn run_without(&self, program: &str, args: &[&str], remove: &[String]) -> io::Result<Output> {
+        let _ = remove;
+        self.run(program, args)
+    }
 }
 
 /// Runs real programs. On Windows, falls back to `<program>.cmd` (npm shims).
@@ -12,11 +18,21 @@ pub struct RealRunner;
 
 impl CommandRunner for RealRunner {
     fn run(&self, program: &str, args: &[&str]) -> io::Result<Output> {
-        match Command::new(program).args(args).output() {
-            #[cfg(windows)]
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                Command::new(format!("{program}.cmd")).args(args).output()
+        self.run_without(program, args, &[])
+    }
+
+    fn run_without(&self, program: &str, args: &[&str], remove: &[String]) -> io::Result<Output> {
+        let output = |p: &str| {
+            let mut c = Command::new(p);
+            c.args(args);
+            for k in remove {
+                c.env_remove(k);
             }
+            c.output()
+        };
+        match output(program) {
+            #[cfg(windows)]
+            Err(e) if e.kind() == io::ErrorKind::NotFound => output(&format!("{program}.cmd")),
             r => r,
         }
     }

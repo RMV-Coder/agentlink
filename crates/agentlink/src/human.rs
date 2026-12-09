@@ -208,7 +208,7 @@ pub fn set_paused(home: &Home, paused: bool) -> Result<ExitCode> {
     println!(
         "{}",
         if paused {
-            "agentlink paused: hooks deliver nothing until `agentlink resume`."
+            "agentlink paused: hooks deliver nothing and no launch starts until `agentlink resume`."
         } else {
             "agentlink resumed."
         }
