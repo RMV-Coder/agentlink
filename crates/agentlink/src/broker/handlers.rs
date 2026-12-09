@@ -120,6 +120,40 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             tool,
             mark_pushed,
         ),
+        Request::Log { thread_id, limit } => {
+            let st = shared.lock();
+            match thread_id {
+                Some(t) => to_value(&st.store.thread(t)?),
+                None => to_value(&st.store.recent_messages(limit.min(1000))?),
+            }
+        }
+        Request::Tail { after_id, limit } => to_value(
+            &shared
+                .lock()
+                .store
+                .messages_after(after_id, limit.min(1000))?,
+        ),
+        Request::Ps => {
+            let st = shared.lock();
+            Ok(json!({
+                "agents": st.store.online_agents()?,
+                "open_tasks": st.store.open_tasks()?,
+                "paused": st.store.get_flag("paused")?,
+            }))
+        }
+        Request::ReposList => to_value(&shared.lock().store.list_repos()?),
+        Request::ReposAdd { path } => {
+            let st = shared.lock();
+            let repo = st
+                .store
+                .ensure_repo(&path)
+                .map_err(|e| fail(ErrorCode::Invalid, format!("{}: {e}", path.display())))?;
+            to_value(&repo)
+        }
+        Request::ReposRm { name } => {
+            shared.lock().store.remove_repo(&name)?;
+            Ok(json!({ "removed": name }))
+        }
         Request::SetPaused { paused } => {
             shared.lock().store.set_flag("paused", paused)?;
             Ok(json!({ "paused": paused }))

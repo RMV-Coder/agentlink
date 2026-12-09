@@ -5,6 +5,7 @@ pub mod broker;
 pub mod cli;
 pub mod client;
 pub mod hooks;
+pub mod human;
 pub mod install;
 pub mod ipc;
 pub mod mcp;

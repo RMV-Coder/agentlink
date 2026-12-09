@@ -6,8 +6,8 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::broker::{self, BrokerOpts};
-use crate::install;
 use crate::paths::Home;
+use crate::{human, install};
 
 #[derive(Parser)]
 #[command(
@@ -47,6 +47,37 @@ enum Command {
     },
     /// Check that everything is wired up.
     Doctor,
+    /// Show recent messages (or one thread).
+    Log {
+        #[arg(long)]
+        thread: Option<i64>,
+        #[arg(short = 'n', default_value_t = 50)]
+        n: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Watch messages as they arrive.
+    Tail {
+        /// Print everything so far and exit.
+        #[arg(long, hide = true)]
+        once: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show live agents and open tasks.
+    Ps {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop hooks delivering anything until `resume`.
+    Pause,
+    /// Undo `pause`.
+    Resume,
+    /// Manage known repos (agents can only address known repos).
+    Repos {
+        #[command(subcommand)]
+        action: ReposCmd,
+    },
     /// Hook entry point for Claude Code / Codex (installed by `agentlink install`).
     Hook {
         event: crate::hooks::HookEvent,
@@ -54,6 +85,23 @@ enum Command {
         #[arg(long)]
         tool: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ReposCmd {
+    /// List known repos.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a repo known so agents can address it.
+    Add {
+        path: std::path::PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a known repo.
+    Rm { name: String },
 }
 
 pub fn run() -> ExitCode {
@@ -140,6 +188,16 @@ Done. Next:"
                 ExitCode::SUCCESS
             })
         }
+        Command::Log { thread, n, json } => human::log(&home, thread, n, json),
+        Command::Tail { once, json } => human::tail(&home, once, json),
+        Command::Ps { json } => human::ps(&home, json),
+        Command::Pause => human::set_paused(&home, true),
+        Command::Resume => human::set_paused(&home, false),
+        Command::Repos { action } => match action {
+            ReposCmd::List { json } => human::repos_list(&home, json),
+            ReposCmd::Add { path, json } => human::repos_add(&home, &path, json),
+            ReposCmd::Rm { name } => human::repos_rm(&home, &name),
+        },
         Command::Mcp => {
             crate::mcp::run(home)?;
             Ok(ExitCode::SUCCESS)

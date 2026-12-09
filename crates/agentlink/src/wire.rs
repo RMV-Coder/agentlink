@@ -120,6 +120,28 @@ pub enum Request {
     SetPaused {
         paused: bool,
     },
+    /// Human CLI: recent messages, or one thread.
+    Log {
+        #[serde(default)]
+        thread_id: Option<i64>,
+        #[serde(default = "default_limit")]
+        limit: u32,
+    },
+    /// Human CLI: messages with id > `after_id`.
+    Tail {
+        after_id: i64,
+        #[serde(default = "default_limit")]
+        limit: u32,
+    },
+    /// Human CLI: live agents and unfinished tasks.
+    Ps,
+    ReposList,
+    ReposAdd {
+        path: PathBuf,
+    },
+    ReposRm {
+        name: String,
+    },
 }
 
 fn yes() -> bool {
