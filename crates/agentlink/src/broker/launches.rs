@@ -125,6 +125,8 @@ pub(crate) fn enqueue_task(
         branch: None,
         session_id: None,
         requester: task.requester.clone(),
+        chat_id: None,
+        member_id: None,
     })?))
 }
 
@@ -174,6 +176,8 @@ pub(crate) fn enqueue_wake(
             branch: None,
             session_id: None,
             requester: from.to_string(),
+            chat_id: None,
+            member_id: None,
         })?;
     }
     Ok(())
@@ -719,6 +723,8 @@ pub(crate) fn maybe_resume(
         branch: prev.branch.clone(),
         session_id: prev.session_id.clone(),
         requester: from.to_string(),
+        chat_id: None,
+        member_id: None,
     })?;
     Ok(true)
 }

@@ -441,6 +441,7 @@ fn hook_reaches_a_peer_that_never_called_a_tool() {
                     event: agentlink::hooks::HookEvent::Stop,
                     tool: Some(agentlink::model::AgentKind::Codex),
                     mark_pushed: false,
+                    session_id: None,
                 })
             })
             .is_ok_and(|v| v["mail"].as_array().is_some_and(|m| m.len() == 1))

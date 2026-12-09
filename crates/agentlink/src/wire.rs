@@ -119,6 +119,9 @@ pub enum Request {
         #[serde(default)]
         tool: Option<AgentKind>,
         mark_pushed: bool,
+        /// The host's session ID, from the hook's stdin.
+        #[serde(default)]
+        session_id: Option<String>,
     },
     /// Pause or resume hook pushes (and, in milestone 2, launches).
     SetPaused {

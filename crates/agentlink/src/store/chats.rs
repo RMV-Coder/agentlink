@@ -313,6 +313,27 @@ impl Store {
         Ok(())
     }
 
+    /// Deliveries handed to `agent_id`'s window that no hook has shown yet.
+    pub fn assigned_unpushed(&self, agent_id: &str) -> Result<Vec<Delivery>> {
+        let mut st = self.conn.prepare(&format!(
+            "SELECT {DELIVERY_COLS} FROM chat_deliveries
+             WHERE status = 'assigned' AND pushed = 0 AND agent_id = ?1 ORDER BY id"
+        ))?;
+        let rows = st
+            .query_map([agent_id], row_delivery)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// A launch for these deliveries will not run: they wait to be routed again.
+    pub fn requeue_launch_deliveries(&self, launch_id: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE chat_deliveries SET status = 'pending', launch_id = NULL
+             WHERE launch_id = ?1 AND status = 'launched'",
+            [launch_id],
+        )?)
+    }
+
     /// The member answered: its open deliveries in that chat are done.
     pub fn answer_deliveries(&self, chat_id: i64, member_id: i64) -> Result<usize> {
         Ok(self.conn.execute(

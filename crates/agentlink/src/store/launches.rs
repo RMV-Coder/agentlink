@@ -26,11 +26,14 @@ pub struct NewLaunch {
     /// Set for resumes, which continue the earlier session.
     pub session_id: Option<String>,
     pub requester: String,
+    /// For a group-chat turn (M3): the chat and the member it is for.
+    pub chat_id: Option<i64>,
+    pub member_id: Option<i64>,
 }
 
 const COLS: &str = "id, task_id, thread_id, kind, repo_id, mode, hop, status, reason, workdir,
                     worktree, branch, session_id, agent_id, resume_of, prompt, pid, log_path,
-                    created_at, started_at, ended_at, keep_until, requester";
+                    created_at, started_at, ended_at, keep_until, requester, chat_id, member_id";
 
 fn path(v: Option<String>) -> Option<PathBuf> {
     v.map(PathBuf::from)
@@ -63,6 +66,8 @@ fn row_launch(r: &Row<'_>) -> rusqlite::Result<LaunchInfo> {
         ended_at: r.get(20)?,
         keep_until: r.get(21)?,
         requester: r.get(22)?,
+        chat_id: r.get(23)?,
+        member_id: r.get(24)?,
     })
 }
 
@@ -75,8 +80,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO launches(task_id, thread_id, kind, repo_id, mode, hop, status, workdir,
                                   session_id, resume_of, prompt, created_at, requester,
-                                  worktree, branch)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                  worktree, branch, chat_id, member_id)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 l.task_id,
                 l.thread_id,
@@ -91,7 +96,9 @@ impl Store {
                 now_ms(),
                 l.requester,
                 l.worktree.as_deref().map(s),
-                l.branch
+                l.branch,
+                l.chat_id,
+                l.member_id
             ],
         )?;
         self.launch(self.conn.last_insert_rowid())

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use super::registry::Turn;
 use super::{Shared, State};
 use crate::hooks::{HookEvent, MAX_STOP_PUSHES};
 use crate::model::{AgentInfo, AgentKind, MsgType, Origin};
@@ -114,13 +115,17 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             event,
             tool,
             mark_pushed,
+            session_id,
         } => hook_poll(
             &mut shared.lock(),
-            &ancestor_pids,
-            &cwd,
-            event,
-            tool,
-            mark_pushed,
+            &HookCall {
+                ancestors: &ancestor_pids,
+                cwd: &cwd,
+                event,
+                tool,
+                mark_pushed,
+                session_id: session_id.as_deref(),
+            },
         ),
         Request::Log { thread_id, limit } => {
             let st = shared.lock();
@@ -145,7 +150,15 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
                     .launches_with_status(crate::model::LaunchStatus::Queued)?,
             );
             active.sort_by_key(|l| l.id);
+            let sessions: Vec<Value> = st
+                .registry
+                .iter()
+                .map(|(id, l)| {
+                    json!({ "agent_id": id, "session_id": l.session_id, "turn": l.turn.as_str() })
+                })
+                .collect();
             Ok(json!({
+                "sessions": sessions,
                 "agents": st.store.online_agents()?,
                 "open_tasks": st.store.open_tasks()?,
                 "paused": st.store.get_flag("paused")?,
@@ -454,50 +467,176 @@ fn wait(
     }
 }
 
-fn hook_poll(
-    st: &mut State,
-    ancestors: &[u32],
-    cwd: &Path,
+/// One hook call, as `HookPoll` sent it.
+struct HookCall<'a> {
+    ancestors: &'a [u32],
+    cwd: &'a Path,
     event: HookEvent,
     tool: Option<AgentKind>,
+    /// `false` on a Stop: look without marking anything shown (the hook
+    /// prints nothing, e.g. a Stop after a hook-made continuation).
     mark_pushed: bool,
-) -> Reply {
+    session_id: Option<&'a str>,
+}
+
+/// Shown instead of running a prompt typed while a background group-chat
+/// turn runs in that same session.
+pub const CHAT_GUARD: &str =
+    "agentlink: a group-chat turn is running in this conversation; try again in a moment.";
+
+fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
     let paused = st.store.get_flag("paused")?;
-    let agent = st.registry.by_ancestors(ancestors, tool).or_else(|| {
-        let kind = tool?;
-        let repo = st.store.repo_for_path(cwd).ok()??;
-        st.registry.sole(kind, repo.id)
-    });
+    let agent = h
+        .session_id
+        .and_then(|s| st.registry.by_session(s))
+        .or_else(|| st.registry.by_ancestors(h.ancestors, h.tool))
+        .or_else(|| {
+            let kind = h.tool?;
+            let repo = st.store.repo_for_path(h.cwd).ok()??;
+            st.registry.sole(kind, repo.id)
+        });
     let Some(agent) = agent else {
-        return Ok(json!({ "agent_id": null, "mail": [], "paused": paused }));
+        return Ok(json!({ "agent_id": null, "mail": [], "paused": paused, "notes": [], "block": null }));
     };
+    if let Some(sid) = h.session_id {
+        let known = st.registry.get(&agent).and_then(|l| l.session_id.clone());
+        if known.as_deref() != Some(sid) {
+            if let Some(l) = st.registry.get_mut(&agent) {
+                l.session_id = Some(sid.to_string());
+            }
+            st.store.set_agent_session(&agent, sid)?;
+        }
+    }
+    let sid = st.registry.get(&agent).and_then(|l| l.session_id.clone());
     let mut mail = Vec::new();
-    if !paused {
-        match event {
+    let mut notes = Vec::new();
+    let mut block = None;
+    if h.event == HookEvent::PromptSubmit {
+        // A prompt Codex made from a Stop reason is not the user's.
+        let by_user = match st.registry.get_mut(&agent) {
+            Some(l) => {
+                let continuation = std::mem::take(&mut l.continuation_pending);
+                l.turn = Turn::Busy;
+                if !continuation {
+                    l.stop_pushes = 0;
+                }
+                !continuation
+            }
+            None => true,
+        };
+        if let Some(sid) = &sid {
+            if by_user {
+                for m in st.store.member_for_session(sid)? {
+                    st.store.reset_ai_deliveries(m.chat_id)?;
+                }
+            }
+            block = chat_guard(st, sid)?;
+        }
+    }
+    let stop_pushes = |st: &State| st.registry.get(&agent).map_or(0, |l| l.stop_pushes);
+    let may_push = h.event != HookEvent::Stop || stop_pushes(st) < MAX_STOP_PUSHES;
+    let marks = h.event != HookEvent::Stop || h.mark_pushed;
+    if !paused && may_push {
+        match h.event {
             HookEvent::Stop => {
-                let pushes = st.registry.get(&agent).map_or(0, |l| l.stop_pushes);
-                if pushes < MAX_STOP_PUSHES {
-                    mail = st.store.unpushed(&agent)?;
-                    if mark_pushed && !mail.is_empty() {
-                        let ids: Vec<i64> = mail.iter().map(|m| m.id).collect();
-                        st.store.mark_pushed(&ids)?;
-                        if let Some(l) = st.registry.get_mut(&agent) {
-                            l.stop_pushes += 1;
-                        }
-                    }
+                mail = st.store.unpushed(&agent)?;
+                if h.mark_pushed && !mail.is_empty() {
+                    let ids: Vec<i64> = mail.iter().map(|m| m.id).collect();
+                    st.store.mark_pushed(&ids)?;
                 }
             }
             HookEvent::PromptSubmit | HookEvent::SessionStart => {
-                if event == HookEvent::PromptSubmit
-                    && let Some(l) = st.registry.get_mut(&agent)
-                {
-                    l.stop_pushes = 0;
-                }
                 mail = st.store.inbox(&agent, true, 200)?;
             }
         }
+        let shown = st.store.assigned_unpushed(&agent)?;
+        for d in &shown {
+            let from = st.store.message(d.post_id)?.from;
+            notes.push(format!("group chat {}: {from} named you", d.chat_id));
+        }
+        if marks {
+            let ids: Vec<i64> = shown.iter().map(|d| d.id).collect();
+            st.store.mark_delivery_pushed(&ids)?;
+        }
     }
-    Ok(json!({ "agent_id": agent, "mail": mail, "paused": paused }))
+    if h.event != HookEvent::Stop
+        && let Some(sid) = &sid
+    {
+        for m in st.store.member_for_session(sid)? {
+            if m.told {
+                continue;
+            }
+            let chat = st.store.chat(m.chat_id)?;
+            let others: Vec<String> = std::iter::once("you".to_string())
+                .chain(
+                    st.store
+                        .members(m.chat_id)?
+                        .into_iter()
+                        .filter(|o| o.id != m.id)
+                        .map(|o| format!("@{}", o.label)),
+                )
+                .collect();
+            notes.insert(
+                0,
+                format!(
+                    "agentlink: you are in group chat {} with {}. Read it with read_thread \
+                     (thread {}); answer with post_to_chat when someone names you (@{}).",
+                    chat.id,
+                    others.join(", "),
+                    chat.thread_id,
+                    m.label
+                ),
+            );
+            st.store.set_member_told(m.id)?;
+        }
+    }
+    let pushed =
+        h.event == HookEvent::Stop && h.mark_pushed && (!mail.is_empty() || !notes.is_empty());
+    if let Some(l) = st.registry.get_mut(&agent) {
+        match h.event {
+            HookEvent::Stop if pushed => {
+                l.stop_pushes += 1;
+                l.turn = Turn::Busy;
+                l.continuation_pending = h.tool == Some(AgentKind::Codex);
+            }
+            HookEvent::Stop | HookEvent::SessionStart => {
+                l.turn = Turn::IdleSince(Instant::now());
+                l.continuation_pending = false;
+            }
+            HookEvent::PromptSubmit => {}
+        }
+    }
+    Ok(json!({ "agent_id": agent, "mail": mail, "paused": paused, "notes": notes, "block": block }))
+}
+
+/// A prompt typed in a session that has a background group-chat turn: a
+/// running turn blocks it; a queued one gives way (the session is in use).
+fn chat_guard(st: &State, sid: &str) -> Result<Option<String>, Fail> {
+    use crate::model::LaunchStatus;
+    let mine = |l: &crate::model::LaunchInfo| {
+        l.chat_id.is_some() && l.session_id.as_deref() == Some(sid)
+    };
+    if st
+        .store
+        .launches_with_status(LaunchStatus::Running)?
+        .iter()
+        .any(mine)
+    {
+        return Ok(Some(CHAT_GUARD.to_string()));
+    }
+    for l in st.store.launches_with_status(LaunchStatus::Queued)? {
+        if mine(&l) {
+            st.store.set_launch_ended(
+                l.id,
+                LaunchStatus::Killed,
+                Some("the user prompted in that window"),
+                None,
+                None,
+            )?;
+            st.store.requeue_launch_deliveries(l.id)?;
+        }
+    }
+    Ok(None)
 }
 
 /// Called once when a connection closes: the agent goes offline.

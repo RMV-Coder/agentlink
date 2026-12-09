@@ -81,6 +81,7 @@ fn pause_then_hook_gets_nothing() {
             event: HookEvent::SessionStart,
             tool: None,
             mark_pushed: false,
+            session_id: None,
         })
         .unwrap()
     };
@@ -182,6 +183,8 @@ fn ps_json_shows_queued_launch_with_reason() {
             branch: None,
             session_id: None,
             requester: "claude@app#1".into(),
+            chat_id: None,
+            member_id: None,
         })
         .unwrap();
     let start = std::time::Instant::now();

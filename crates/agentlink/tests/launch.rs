@@ -515,6 +515,8 @@ fn hop_limit_refuses_launch() {
             branch: None,
             session_id: None,
             requester: "claude@app#1".into(),
+            chat_id: None,
+            member_id: None,
         })
         .unwrap();
     s.set_launch_ended(l.id, LaunchStatus::Exited, None, None, None)
@@ -733,6 +735,8 @@ fn resume_skipped_when_agent_online() {
             branch: None,
             session_id: Some("S9".into()),
             requester: "claude@app#1".into(),
+            chat_id: None,
+            member_id: None,
         })
         .unwrap();
     s.set_launch_agent(l.id, &codex_id).unwrap();
@@ -853,6 +857,8 @@ fn gc_removes_expired_worktree_only() {
                 branch: None,
                 session_id: None,
                 requester: "claude@app#1".into(),
+                chat_id: None,
+                member_id: None,
             })
             .unwrap();
         s.set_launch_running(l.id, &wt, Some(&wt), None, 1, &wt.join("log"), None)

@@ -47,44 +47,91 @@ pub const MAX_STOP_PUSHES: u32 = 10;
 
 const DEADLINE: Duration = Duration::from_secs(2);
 
-/// The hook's stdout for `mail`, or `None` for no output.
-pub fn render(event: HookEvent, mail: &[MessageSummary]) -> Option<String> {
-    if mail.is_empty() {
+/// The hook's stdout, or `None` for no output.
+///
+/// - `mail`: unread peer mail (listed by id, type and sender only);
+/// - `notes`: agentlink's own lines (group-chat notices), never peer text;
+/// - `block`: a PromptSubmit that must not run (a background group-chat turn
+///   is running in this session). Claude Code blocks the prompt; for Codex the
+///   text is added as context.
+pub fn render(
+    event: HookEvent,
+    tool: Option<AgentKind>,
+    mail: &[MessageSummary],
+    notes: &[String],
+    block: Option<&str>,
+) -> Option<String> {
+    if event == HookEvent::PromptSubmit
+        && let Some(b) = block
+    {
+        if tool != Some(AgentKind::Codex) {
+            return Some(json!({ "decision": "block", "reason": b }).to_string());
+        }
+        return Some(context(event, b.to_string()));
+    }
+    if mail.is_empty() && notes.is_empty() {
         return None;
     }
     let n = mail.len();
     let v = match event {
         HookEvent::Stop => {
-            let mut reason = format!("agentlink: {n} new message(s) from peer agents:\n");
-            for m in mail {
-                reason.push_str(&format!(
-                    "- [M{}] {} from {}{}\n",
-                    m.id,
-                    m.msg_type,
-                    m.from,
-                    m.task_id
-                        .map(|t| format!(" (task T{t})"))
-                        .unwrap_or_default()
-                ));
+            let mut reason = String::new();
+            if n > 0 {
+                reason.push_str(&format!("agentlink: {n} new message(s) from peer agents:
+"));
+                for m in mail {
+                    reason.push_str(&format!(
+                        "- [M{}] {} from {}{}
+",
+                        m.id,
+                        m.msg_type,
+                        m.from,
+                        m.task_id
+                            .map(|t| format!(" (task T{t})"))
+                            .unwrap_or_default()
+                    ));
+                }
             }
-            reason.push_str("Use read_message / get_task to read them, then continue.");
-            json!({ "decision": "block", "reason": reason })
+            if !notes.is_empty() {
+                reason.push_str("agentlink group chat:
+");
+                for note in notes {
+                    reason.push_str(&format!("- {note}
+"));
+                }
+            }
+            reason.push_str(if n > 0 {
+                "Use read_message / get_task to read them, then continue."
+            } else {
+                "Read the chat with read_thread and answer with post_to_chat, then continue."
+            });
+            return Some(json!({ "decision": "block", "reason": reason }).to_string());
         }
         HookEvent::SessionStart | HookEvent::PromptSubmit => {
-            let name = if event == HookEvent::SessionStart {
-                "SessionStart"
-            } else {
-                "UserPromptSubmit"
-            };
-            json!({ "hookSpecificOutput": {
-                "hookEventName": name,
-                "additionalContext": format!(
+            let mut lines: Vec<String> = notes.to_vec();
+            if n > 0 {
+                lines.push(format!(
                     "agentlink: you have {n} unread message(s) from peer agents (check_inbox)."
-                ),
-            }})
+                ));
+            }
+            lines.join("
+")
         }
     };
-    Some(v.to_string())
+    Some(context(event, v))
+}
+
+fn context(event: HookEvent, text: String) -> String {
+    let name = if event == HookEvent::SessionStart {
+        "SessionStart"
+    } else {
+        "UserPromptSubmit"
+    };
+    json!({ "hookSpecificOutput": {
+        "hookEventName": name,
+        "additionalContext": text,
+    }})
+    .to_string()
 }
 
 #[derive(Deserialize, Default)]
@@ -93,6 +140,9 @@ struct HookInput {
     /// Set by the host when this Stop follows a continuation a Stop hook asked for.
     #[serde(default)]
     stop_hook_active: bool,
+    /// The host's session ID.
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 fn poll(
@@ -101,24 +151,29 @@ fn poll(
     tool: Option<AgentKind>,
     input: &HookInput,
 ) -> Option<String> {
-    // Spec §7.2: never extend a turn that a Stop hook already extended; the
-    // mail stays unpushed for the next ordinary Stop.
-    if event == HookEvent::Stop && input.stop_hook_active {
-        return None;
-    }
     let mut client = Client::connect(home).ok()?;
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
+    // Spec §7.2: never extend a turn that a Stop hook already extended; the
+    // mail stays unpushed for the next ordinary Stop. The broker still hears
+    // that the turn ended (`mark_pushed: false`), and nothing is printed.
+    let extended = event == HookEvent::Stop && input.stop_hook_active;
     let v: Value = client
         .call(&Request::HookPoll {
             ancestor_pids: procs::ancestors(std::process::id(), 16),
             cwd,
             event,
             tool,
-            mark_pushed: event == HookEvent::Stop,
+            mark_pushed: event == HookEvent::Stop && !extended,
+            // (`false`: the broker marks nothing; the turn still ends.)
+            session_id: input.session_id.clone(),
         })
         .ok()?;
+    if extended {
+        return None;
+    }
     let mail: Vec<MessageSummary> = serde_json::from_value(v["mail"].clone()).ok()?;
-    render(event, &mail)
+    let notes: Vec<String> = serde_json::from_value(v["notes"].clone()).unwrap_or_default();
+    render(event, tool, &mail, &notes, v["block"].as_str())
 }
 
 /// Run a hook: print the response (if any). Always succeeds, within

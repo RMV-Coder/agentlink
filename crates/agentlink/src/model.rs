@@ -110,6 +110,9 @@ pub struct AgentInfo {
     pub repo: String,
     pub origin: Origin,
     pub online: bool,
+    /// The tool's own session ID, once a hook (or its launch) told the broker.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,6 +218,11 @@ pub struct LaunchInfo {
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,
     pub keep_until: Option<i64>,
+    /// A background turn for a group chat (M3): which chat and member.
+    #[serde(default)]
+    pub chat_id: Option<i64>,
+    #[serde(default)]
+    pub member_id: Option<i64>,
 }
 
 /// A group chat (spec M3 §5.2): an M1 thread with members.
