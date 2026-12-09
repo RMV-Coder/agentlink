@@ -40,6 +40,8 @@ pub struct CmdCtx<'a> {
     pub prompt: &'a str,
     /// Session id to resume, or `None` for a new session.
     pub resume: Option<&'a str>,
+    /// From `[launch]`: the model to use, or `None` for the tool's default.
+    pub model: Option<&'a str>,
     /// For a new Claude session: the id to give it.
     pub new_session_id: Option<&'a str>,
 }
@@ -110,6 +112,9 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
                 (None, Some(id)) => args.extend(["--session-id".into(), id.to_string()]),
                 (None, None) => {}
             }
+            if let Some(m) = ctx.model {
+                args.extend(["--model".into(), m.to_string()]);
+            }
             let mcp_path = ctx.launch_dir.join("mcp.json");
             let mcp = json!({ "mcpServers": { "agentlink": {
                 "command": exe,
@@ -148,6 +153,9 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
             let mut args = vec!["exec".to_string()];
             if let Some(id) = ctx.resume {
                 args.extend(["resume".into(), id.to_string()]);
+            }
+            if let Some(m) = ctx.model {
+                args.extend(["-m".into(), m.to_string()]);
             }
             args.extend([
                 "--json".into(),

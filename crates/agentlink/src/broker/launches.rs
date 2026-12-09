@@ -380,11 +380,18 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
         let task = l.task_id.map(|t| st.store.task(t)).transpose();
         let repo = st.store.repo(l.repo_id);
         match (task, repo) {
-            (Ok(task), Ok(repo)) => Ok((task, repo, profile(&st, l.mode))),
+            (Ok(task), Ok(repo)) => {
+                let model = match l.kind {
+                    AgentKind::Codex => st.cfg.launch.codex_model.clone(),
+                    AgentKind::Claude => st.cfg.launch.claude_model.clone(),
+                    AgentKind::Other => None,
+                };
+                Ok((task, repo, profile(&st, l.mode), model))
+            }
             (Err(e), _) | (_, Err(e)) => Err(e),
         }
     };
-    let (task, repo, profile) = match looked_up {
+    let (task, repo, profile, model) = match looked_up {
         Ok(v) => v,
         Err(e) => return fail_launch(shared, l, &format!("looking up the launch: {e}"), None),
     };
@@ -446,6 +453,7 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
             exe: &exe,
             prompt: &l.prompt,
             resume: l.session_id.as_deref(),
+            model: model.as_deref(),
             new_session_id: new_sid.as_deref(),
         },
         &host_env,

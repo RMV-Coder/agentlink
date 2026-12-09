@@ -95,3 +95,28 @@ fn write_profile_extends_review() {
             .contains(&"Edit".to_string())
     );
 }
+
+#[test]
+fn launch_models_are_optional_and_checked() {
+    let (_t, h) = home();
+    assert_eq!(Config::load(&h).unwrap().launch.codex_model, None);
+    std::fs::write(
+        config_path(&h),
+        "[launch]
+codex_model = \"gpt-5.6-sol\"
+",
+    )
+    .unwrap();
+    let c = Config::load(&h).unwrap();
+    assert_eq!(c.launch.codex_model.as_deref(), Some("gpt-5.6-sol"));
+    assert_eq!(c.launch.claude_model, None);
+    assert_eq!(c.launch.max_concurrent, 2, "other defaults kept");
+    std::fs::write(
+        config_path(&h),
+        "[launch]
+claude_model = \"x --dangerously-skip-permissions\"
+",
+    )
+    .unwrap();
+    assert!(Config::load(&h).is_err());
+}

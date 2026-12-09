@@ -24,6 +24,7 @@ fn ctx<'a>(
         exe: &dirs.3,
         prompt: PROMPT,
         resume,
+        model: None,
         new_session_id: if resume.is_none() {
             Some("11111111-2222-3333-4444-555555555555")
         } else {
@@ -302,4 +303,23 @@ fn bad_path_is_an_error_not_a_panic() {
     let mut d = dirs();
     d.0 = Path::new("C:\\100%\\repo").to_path_buf();
     assert!(build(&ctx(AgentKind::Codex, &cfg.profiles.review, &d, None), &[]).is_err());
+}
+
+#[test]
+fn model_comes_from_config_when_set() {
+    let cfg = Config::default();
+    let d = dirs();
+    let mut c = ctx(AgentKind::Codex, &cfg.profiles.review, &d, Some("S1"));
+    let plain = build(&c, &[]).unwrap();
+    assert!(
+        !plain.args.iter().any(|a| a == "-m"),
+        "tool default when unset"
+    );
+    c.model = Some("gpt-5.6-sol");
+    let cmd = build(&c, &[]).unwrap();
+    assert!(has_pair(&cmd, "-m", "gpt-5.6-sol"), "{:?}", cmd.args);
+    assert_eq!(cmd.args[0..3], ["exec", "resume", "S1"]);
+    let mut c = ctx(AgentKind::Claude, &cfg.profiles.review, &d, None);
+    c.model = Some("opus");
+    assert!(has_pair(&build(&c, &[]).unwrap(), "--model", "opus"));
 }

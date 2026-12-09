@@ -40,6 +40,12 @@ pub struct LaunchLimits {
     pub max_hop: u32,
     pub retention_days: u64,
     pub allow_unsandboxed_write: bool,
+    /// Model for headless `codex exec` (`-m`); unset uses Codex's own default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_model: Option<String>,
+    /// Model for headless `claude -p` (`--model`); unset uses Claude Code's default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claude_model: Option<String>,
 }
 
 impl Default for LaunchLimits {
@@ -53,6 +59,8 @@ impl Default for LaunchLimits {
             max_hop: 3,
             retention_days: 30,
             allow_unsandboxed_write: false,
+            codex_model: None,
+            claude_model: None,
         }
     }
 }
@@ -206,6 +214,12 @@ impl Config {
         self.profiles.review.validate("review")?;
         self.profiles.write.validate("write")?;
         self.profiles.read.validate("read")?;
+        for m in [&self.launch.codex_model, &self.launch.claude_model]
+            .into_iter()
+            .flatten()
+        {
+            check_value(m).context("launch")?;
+        }
         if self.launch.max_concurrent == 0 {
             bail!("launch.max_concurrent must be at least 1");
         }
@@ -290,6 +304,8 @@ pub fn default_toml() -> String {
          max_hop = {}             # an agent started by a chain this deep can't start another\n\
          retention_days = {}     # closed threads older than this are deleted\n\
          allow_unsandboxed_write = {}  # run headless write tasks where the tool has no sandbox (Claude on Windows)\n\
+         # codex_model = \"...\"     # model for headless codex (default: codex's own)\n\
+         # claude_model = \"...\"    # model for headless claude (default: Claude Code's own)\n\
          \n\
          # Reviewers: read the repo, read-only git, no edits, no network.\n\
          {}\n\
