@@ -54,6 +54,7 @@ pub fn register_in(env: &Env, repo: &Path, kind: AgentKind, pid: u32) -> (Client
             parent_pid: pid,
             origin: Origin::Live,
             launch_task: None,
+            previous_id: None,
         })
         .unwrap();
     let id = v["id"].as_str().unwrap().to_string();

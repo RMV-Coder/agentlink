@@ -28,6 +28,9 @@ pub enum Request {
         origin: Origin,
         #[serde(default)]
         launch_task: Option<i64>,
+        /// The id this session had before a reconnect: reused if that agent is offline.
+        #[serde(default)]
+        previous_id: Option<String>,
     },
     Whoami,
     ListAgents,

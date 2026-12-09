@@ -258,3 +258,83 @@ fn hook_gives_up_when_stdin_never_closes() {
         start.elapsed()
     );
 }
+
+fn poll_stop(e: &Env, ancestors: Vec<u32>, tool: AgentKind) -> Value {
+    Client::connect(&e.home)
+        .unwrap()
+        .call(&Request::HookPoll {
+            ancestor_pids: ancestors,
+            cwd: e.repo.clone(),
+            event: HookEvent::Stop,
+            tool: Some(tool),
+            mark_pushed: true,
+        })
+        .unwrap()
+}
+
+#[test]
+fn ancestor_match_requires_the_hooks_tool_kind() {
+    let e = env();
+    let (mut claude, _) = register(&e, AgentKind::Claude, 100);
+    // Codex (host 4242) runs `claude -p` in a shell: the inner Claude's hook
+    // walks up to Codex's host, but must not take Codex's mail.
+    let (_codex, _) = register(&e, AgentKind::Codex, 4242);
+    send(&mut claude, "codex", "for codex");
+    let v = poll_stop(&e, vec![7777, 4242], AgentKind::Claude);
+    assert!(v["agent_id"] != json!("codex@app#1"), "{v}");
+    assert!(v["mail"].as_array().unwrap().is_empty(), "{v}");
+    let v = poll_stop(&e, vec![4242], AgentKind::Codex);
+    assert_eq!(
+        v["mail"].as_array().unwrap().len(),
+        1,
+        "codex's mail is still unpushed: {v}"
+    );
+}
+
+#[test]
+fn shared_host_pid_is_ambiguous() {
+    let e = env();
+    let (mut codex, _) = register(&e, AgentKind::Codex, 100);
+    let (_c1, _) = register(&e, AgentKind::Claude, 4242);
+    let (_c2, _) = register(&e, AgentKind::Claude, 4242);
+    send(&mut codex, "claude", "which one?");
+    let v = poll_stop(&e, vec![4242], AgentKind::Claude);
+    assert!(v["agent_id"].is_null(), "{v}");
+}
+
+#[test]
+fn stop_hook_active_pushes_nothing() {
+    let e = env();
+    let (mut claude, _) = register(&e, AgentKind::Claude, 100);
+    let (_codex, _) = register(&e, AgentKind::Codex, std::process::id());
+    send(&mut claude, "codex", "please review");
+    let _one_at_a_time = SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    warm_up();
+    let mut child = Command::new(EXE)
+        .args(["hook", "stop", "--tool", "codex"])
+        .env("AGENTLINK_HOME", &e.home.root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = json!({ "cwd": e.repo, "stop_hook_active": true, "hook_event_name": "Stop", "session_id": "s" });
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        out.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    // Not consumed: the next ordinary Stop still pushes it.
+    let v = poll_stop(&e, vec![std::process::id()], AgentKind::Codex);
+    assert_eq!(v["mail"].as_array().unwrap().len(), 1, "{v}");
+}

@@ -90,6 +90,9 @@ pub fn render(event: HookEvent, mail: &[MessageSummary]) -> Option<String> {
 #[derive(Deserialize, Default)]
 struct HookInput {
     cwd: Option<PathBuf>,
+    /// Set by the host when this Stop follows a continuation a Stop hook asked for.
+    #[serde(default)]
+    stop_hook_active: bool,
 }
 
 fn poll(
@@ -98,6 +101,11 @@ fn poll(
     tool: Option<AgentKind>,
     input: &HookInput,
 ) -> Option<String> {
+    // Spec §7.2: never extend a turn that a Stop hook already extended; the
+    // mail stays unpushed for the next ordinary Stop.
+    if event == HookEvent::Stop && input.stop_hook_active {
+        return None;
+    }
     let mut client = Client::connect(home).ok()?;
     let cwd = input.cwd.clone().or_else(|| std::env::current_dir().ok())?;
     let v: Value = client

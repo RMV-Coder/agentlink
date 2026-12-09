@@ -69,6 +69,26 @@ impl Store {
             .map_err(not_found)
     }
 
+    /// Bring back agent `id` (after a reconnect) if it exists with this kind
+    /// and repo: it goes online again under the new host pid.
+    pub fn reuse_agent(
+        &self,
+        id: &str,
+        kind: AgentKind,
+        repo_id: i64,
+        parent_pid: u32,
+    ) -> Result<Option<AgentInfo>> {
+        let n = self.conn.execute(
+            "UPDATE agents SET online = 1, parent_pid = ?4, last_seen = ?5
+             WHERE id = ?1 AND kind = ?2 AND repo_id = ?3",
+            (id, kind.as_str(), repo_id, i64::from(parent_pid), now_ms()),
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        self.agent(id).map(Some)
+    }
+
     pub fn set_online(&self, id: &str, online: bool) -> Result<()> {
         self.conn.execute(
             "UPDATE agents SET online = ?2, last_seen = ?3 WHERE id = ?1",

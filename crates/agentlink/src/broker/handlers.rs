@@ -97,6 +97,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             parent_pid,
             origin,
             launch_task,
+            previous_id,
         } => register(
             shared,
             conn,
@@ -105,6 +106,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             parent_pid,
             origin,
             launch_task,
+            previous_id.as_deref(),
         ),
         Request::HookPoll {
             ancestor_pids,
@@ -190,7 +192,15 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
             thread_id,
             wake: _,
         } => {
-            let (to_agent, to_kind, to_repo_id) = resolve_target(st, me.repo_id, &to)?;
+            if let Some(t) = thread_id
+                && !st.store.in_thread(t, &me.id)?
+            {
+                return Err(fail(
+                    ErrorCode::Forbidden,
+                    format!("you are not part of thread {t}"),
+                ));
+            }
+            let (to_agent, to_kind, to_repo_id) = resolve_target(st, &me.id, me.repo_id, &to)?;
             let m = st.store.insert_message(NewMessage {
                 thread_id,
                 from: me.id.clone(),
@@ -252,8 +262,10 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
 
 /// Resolve an address to `(bound agent, kind, repo id)`:
 /// `"codex"` (same repo), `"codex@repo"` (a known repo) or an agent id.
+/// Kind addresses never resolve to `sender` itself.
 pub(crate) fn resolve_target(
     st: &State,
+    sender: &str,
     sender_repo_id: i64,
     to: &str,
 ) -> Result<(Option<String>, AgentKind, i64), Fail> {
@@ -290,9 +302,10 @@ pub(crate) fn resolve_target(
                 .id
         }
     };
-    Ok((st.registry.live(kind, repo_id), kind, repo_id))
+    Ok((st.registry.live(kind, repo_id, sender), kind, repo_id))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn register(
     shared: &Shared,
     conn: &mut Conn,
@@ -301,6 +314,7 @@ fn register(
     parent_pid: u32,
     origin: Origin,
     launch_task: Option<i64>,
+    previous_id: Option<&str>,
 ) -> Reply {
     let mut st = shared.lock();
     if let Some(me) = &conn.agent {
@@ -316,7 +330,22 @@ fn register(
         Some(t) => st.store.task(t).map(|t| t.hop + 1).unwrap_or(0),
         None => 0,
     };
-    let agent: AgentInfo = st.store.create_agent(kind, repo.id, origin, parent_pid)?;
+    // After a reconnect, the session keeps its id (and so its mail and tasks)
+    // unless another live connection holds it.
+    let reused = match previous_id {
+        Some(prev) if st.registry.get(prev).is_none() => {
+            st.store.reuse_agent(prev, kind, repo.id, parent_pid)?
+        }
+        _ => None,
+    };
+    let agent: AgentInfo = match reused {
+        Some(a) => a,
+        None => {
+            let a = st.store.create_agent(kind, repo.id, origin, parent_pid)?;
+            st.store.rebind_from_offline(&a, repo.id)?;
+            a
+        }
+    };
     st.registry
         .bind(&agent.id, conn.id, kind, repo.id, parent_pid);
     st.store.bind_unassigned(&agent, repo.id)?;
@@ -342,10 +371,8 @@ fn wait(
     let mut st = shared.lock();
     st.registry.touch(&me.id);
     loop {
-        let hit = st.store.inbox(&me.id, true, 200)?.into_iter().find(|m| {
-            thread_id.is_none_or(|t| m.thread_id == t) && from.is_none_or(|f| m.from == f)
-        });
-        if let Some(m) = hit {
+        if let Some(m) = st.store.next_unsurfaced(&me.id, thread_id, from)? {
+            st.store.mark_surfaced(m.id)?;
             return to_value(&m);
         }
         let now = Instant::now();
@@ -369,7 +396,7 @@ fn hook_poll(
     mark_pushed: bool,
 ) -> Reply {
     let paused = st.store.get_flag("paused")?;
-    let agent = st.registry.by_ancestors(ancestors).or_else(|| {
+    let agent = st.registry.by_ancestors(ancestors, tool).or_else(|| {
         let kind = tool?;
         let repo = st.store.repo_for_path(cwd).ok()??;
         st.registry.sole(kind, repo.id)

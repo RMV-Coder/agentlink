@@ -174,7 +174,7 @@ pub(super) fn task_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 None => {
                     // Still unbound: drop a note for whoever of that kind registers.
                     let (_, kind, repo_id) =
-                        resolve_target(st, opener_repo(st, &opener)?, &task.to)?;
+                        resolve_target(st, &task.requester, opener_repo(st, &opener)?, &task.to)?;
                     insert_note(
                         st,
                         me,
@@ -218,7 +218,7 @@ fn open_task(
     focus: Option<String>,
     refs: Value,
 ) -> Result<TaskInfo, Fail> {
-    let (to_agent, to_kind, to_repo_id) = resolve_target(st, me.repo_id, to)?;
+    let (to_agent, to_kind, to_repo_id) = resolve_target(st, &me.id, me.repo_id, to)?;
     let task = st.store.insert_task(NewTask {
         thread_id: None,
         kind,
@@ -288,7 +288,7 @@ fn claim(st: &State, me: &Me, task: &TaskInfo) -> Result<(), Fail> {
         None => {
             let (kind, repo_id) = st.store.agent_route(&me.id)?;
             let (_, want_kind, want_repo) =
-                resolve_target(st, opener_repo(st, &opener)?, &task.to)?;
+                resolve_target(st, &task.requester, opener_repo(st, &opener)?, &task.to)?;
             if kind == want_kind && repo_id == want_repo {
                 st.store.bind_message(opener.id, &me.id)?;
                 Ok(())
@@ -318,7 +318,7 @@ fn visible_task(st: &State, me: &Me, id: i64) -> Result<TaskInfo, Fail> {
         Some(to) => *to == me.id,
         None => {
             let (kind, repo_id) = st.store.agent_route(&me.id)?;
-            resolve_target(st, opener_repo(st, &opener)?, &task.to)
+            resolve_target(st, &task.requester, opener_repo(st, &opener)?, &task.to)
                 .map(|(_, k, r)| k == kind && r == repo_id)
                 .unwrap_or(false)
         }

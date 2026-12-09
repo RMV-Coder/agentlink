@@ -165,9 +165,9 @@ pub fn repos_list(home: &Home, json: bool) -> Result<ExitCode> {
 }
 
 pub fn repos_add(home: &Home, path: &std::path::Path, json: bool) -> Result<ExitCode> {
-    let v = client(home)?.call(&Request::ReposAdd {
-        path: path.to_path_buf(),
-    })?;
+    // Resolve here: the broker's working directory is not the caller's.
+    let path = std::path::absolute(path)?;
+    let v = client(home)?.call(&Request::ReposAdd { path })?;
     if json {
         return print_json(&v);
     }

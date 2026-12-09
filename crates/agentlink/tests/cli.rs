@@ -121,3 +121,24 @@ fn tail_once_prints_new_messages() {
         .collect();
     assert_eq!(bodies, ["first", "second"]);
 }
+
+#[test]
+fn repos_add_dot_means_the_callers_directory() {
+    let e = env();
+    let extra = tempfile::tempdir().unwrap();
+    let dir = extra.path().join("mobile");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(EXE)
+        .args(["repos", "add", ".", "--json"])
+        .current_dir(&dir)
+        .env("AGENTLINK_HOME", &e.home.root)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["name"], "mobile", "{v}");
+}

@@ -364,14 +364,23 @@ pub fn render(name: &str, data: &Value) -> String {
         "get_task" => serde_json::from_value::<Vec<Message>>(data["thread"].clone())
             .ok()
             .map(|t| {
-                let task = serde_json::to_string_pretty(&data["task"]).unwrap_or_default();
+                let task = frame_task(&data["task"]);
                 let thread = t.iter().map(frame_message).collect::<Vec<_>>().join("\n\n");
                 format!("Task:\n{task}\n\nThread:\n{thread}")
             }),
+        "list_tasks" => data.as_array().map(|tasks| {
+            if tasks.is_empty() {
+                return "No tasks.".to_string();
+            }
+            tasks.iter().map(frame_task).collect::<Vec<_>>().join("\n")
+        }),
+        "update_task" | "complete_task" | "cancel_task" if data.is_object() => {
+            Some(frame_task(data))
+        }
         _ => None,
     };
     match framed {
-        Some(text) if text == "No messages." => text,
+        Some(text) if text == "No messages." || text == "No tasks." => text,
         Some(text) => format!("{PEER_HEADER}\n\n{text}"),
         None => serde_json::to_string_pretty(data).unwrap_or_default(),
     }
@@ -388,6 +397,19 @@ fn attr(s: &str) -> String {
 fn body(s: &str) -> String {
     s.replace("<peer-message", "&lt;peer-message")
         .replace("</peer-message", "&lt;/peer-message")
+}
+
+/// A task, whose title, instructions and result are peer-written, in one frame.
+fn frame_task(t: &Value) -> String {
+    let s = |k: &str| attr(t[k].as_str().unwrap_or_default());
+    format!(
+        "<peer-message type=\"task\" task=\"T{}\" requester=\"{}\" assignee=\"{}\" status=\"{}\">{}</peer-message>",
+        t["id"],
+        s("requester"),
+        s("assignee"),
+        s("status"),
+        body(&serde_json::to_string_pretty(t).unwrap_or_default())
+    )
 }
 
 fn frame_summary(m: &MessageSummary) -> String {

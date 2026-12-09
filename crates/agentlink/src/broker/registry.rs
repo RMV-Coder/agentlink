@@ -61,22 +61,30 @@ impl Registry {
     }
 
     /// The most recently active live agent of `kind` in `repo_id`.
-    pub fn live(&self, kind: AgentKind, repo_id: i64) -> Option<String> {
+    pub fn live(&self, kind: AgentKind, repo_id: i64, except: &str) -> Option<String> {
         self.live
             .iter()
-            .filter(|(_, l)| l.kind == kind && l.repo_id == repo_id)
+            .filter(|(id, l)| l.kind == kind && l.repo_id == repo_id && id.as_str() != except)
             .max_by_key(|(_, l)| l.last_active)
             .map(|(id, _)| id.clone())
     }
 
-    /// The agent whose host is the nearest of `ancestors`.
-    pub fn by_ancestors(&self, ancestors: &[u32]) -> Option<String> {
-        ancestors.iter().find_map(|pid| {
-            self.live
+    /// The agent of `kind` (any kind if `None`) whose host is the nearest of
+    /// `ancestors`. If several such agents share that host, nobody: guessing
+    /// would hand one session's mail to another.
+    pub fn by_ancestors(&self, ancestors: &[u32], kind: Option<AgentKind>) -> Option<String> {
+        for pid in ancestors {
+            let mut hits = self
+                .live
                 .iter()
-                .find(|(_, l)| l.parent_pid == *pid)
-                .map(|(id, _)| id.clone())
-        })
+                .filter(|(_, l)| l.parent_pid == *pid && kind.is_none_or(|k| l.kind == k));
+            match (hits.next(), hits.next()) {
+                (Some((id, _)), None) => return Some(id.clone()),
+                (Some(_), Some(_)) => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The only live agent of `kind` in `repo_id`, if exactly one.

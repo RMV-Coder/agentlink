@@ -126,6 +126,9 @@ fn spawn_daemon(home: &Home, exe: &Path) -> Result<std::process::Child> {
     cmd.arg("daemon")
         .arg("--home")
         .arg(&home.root)
+        // Not the caller's directory: on Windows a process's working directory
+        // can't be deleted or renamed, and the broker outlives the session.
+        .current_dir(&home.root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log));

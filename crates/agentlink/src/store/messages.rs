@@ -159,6 +159,59 @@ impl Store {
         )?)
     }
 
+    /// Give `agent` the unread mail of offline sessions of its kind in its repo
+    /// (a session that closed before reading its mail). Returns how many.
+    pub fn rebind_from_offline(&self, agent: &AgentInfo, repo_id: i64) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE messages SET to_agent = ?1, pushed = 0
+             WHERE state != 'read' AND to_agent IN (
+                 SELECT id FROM agents
+                 WHERE online = 0 AND kind = ?2 AND repo_id = ?3 AND id != ?1)",
+            (&agent.id, agent.kind.as_str(), repo_id),
+        )?)
+    }
+
+    /// The oldest unread message for `agent` not yet surfaced (by a wait or a
+    /// Stop-hook push), optionally only in `thread_id` and/or from `from`.
+    pub fn next_unsurfaced(
+        &self,
+        agent_id: &str,
+        thread_id: Option<i64>,
+        from: Option<&str>,
+    ) -> Result<Option<MessageSummary>> {
+        let rows = self.messages_where(
+            "to_agent = ?1 AND pushed = 0 AND state != 'read'
+             AND (?2 IS NULL OR thread_id = ?2) AND (?3 IS NULL OR from_agent = ?3)
+             ORDER BY id LIMIT 1",
+            (agent_id, thread_id, from),
+        )?;
+        Ok(rows.first().map(Message::summary))
+    }
+
+    /// Record that a message was shown to its recipient: queued → delivered.
+    pub fn mark_surfaced(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET pushed = 1,
+                 state = CASE WHEN state = 'queued' THEN 'delivered' ELSE state END
+             WHERE id = ?1",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// Whether `agent` takes part in `thread_id` (sent or received a message
+    /// in it, or requested / was assigned its task).
+    pub fn in_thread(&self, thread_id: i64, agent_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages WHERE thread_id = ?1
+                               AND (from_agent = ?2 OR to_agent = ?2))
+                 OR EXISTS(SELECT 1 FROM tasks WHERE thread_id = ?1
+                               AND (requester = ?2 OR assignee = ?2))",
+            (thread_id, agent_id),
+            |r| r.get(0),
+        )?)
+    }
+
     /// The message that opened task `task_id` (type task or review_request).
     pub fn task_message(&self, task_id: i64) -> Result<Message> {
         self.messages_where(
