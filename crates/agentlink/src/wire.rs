@@ -8,7 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{AgentKind, Origin};
+use crate::model::{AgentKind, Origin, TaskStatus};
+use crate::store::TaskRole;
 
 /// Largest frame either side accepts (1 MiB).
 pub const MAX_FRAME_LEN: u32 = 1024 * 1024;
@@ -62,6 +63,48 @@ pub enum Request {
         thread_id: Option<i64>,
         #[serde(default)]
         from: Option<String>,
+    },
+    DelegateTask {
+        to: String,
+        title: String,
+        instructions: String,
+        #[serde(default)]
+        write: bool,
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        base_branch: Option<String>,
+    },
+    RequestReview {
+        to: String,
+        #[serde(default)]
+        pr: Option<String>,
+        #[serde(default)]
+        branch: Option<String>,
+        #[serde(default)]
+        focus: Option<String>,
+    },
+    ListTasks {
+        role: TaskRole,
+        #[serde(default)]
+        status: Option<TaskStatus>,
+    },
+    GetTask {
+        id: i64,
+    },
+    UpdateTask {
+        id: i64,
+        status: TaskStatus,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    CompleteTask {
+        id: i64,
+        result: Value,
+        outcome: TaskStatus,
+    },
+    CancelTask {
+        id: i64,
     },
 }
 

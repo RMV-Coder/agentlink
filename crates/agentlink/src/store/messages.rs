@@ -159,6 +159,26 @@ impl Store {
         )?)
     }
 
+    /// The message that opened task `task_id` (type task or review_request).
+    pub fn task_message(&self, task_id: i64) -> Result<Message> {
+        self.messages_where(
+            "task_id = ?1 AND msg_type IN ('task','review_request') ORDER BY id LIMIT 1",
+            [task_id],
+        )?
+        .into_iter()
+        .next()
+        .ok_or(StoreError::NotFound)
+    }
+
+    /// Bind one still-unaddressed message to `agent_id`.
+    pub fn bind_message(&self, id: i64, agent_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE messages SET to_agent = ?2 WHERE id = ?1 AND to_agent IS NULL",
+            (id, agent_id),
+        )?;
+        Ok(())
+    }
+
     /// Unread messages to `agent_id` that no hook has pushed yet.
     pub fn unpushed(&self, agent_id: &str) -> Result<Vec<MessageSummary>> {
         let rows = self.messages_where(

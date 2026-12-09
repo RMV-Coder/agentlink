@@ -193,7 +193,7 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
             })?;
             Ok(json!({ "message_id": m.id, "thread_id": m.thread_id }))
         }
-        _ => Err(fail(ErrorCode::Invalid, "unsupported request")),
+        other => super::tasks::task_op(st, me, other),
     }
 }
 
