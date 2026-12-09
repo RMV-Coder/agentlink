@@ -35,6 +35,7 @@ Watch the conversation with `agentlink tail`.
 | `wait_for_message` | Block (≤ 50 s) until a reply arrives; call again to keep waiting |
 | `delegate_task`, `request_review` | Hand off work or ask for a review; returns a task id |
 | `list_tasks`, `get_task`, `update_task`, `complete_task`, `cancel_task` | Track and finish tasks |
+| `start_group_chat`, `post_to_chat`, `list_chats` | Group chats with you (see below) |
 
 Reviews come back structured: a verdict (`approve` / `comment` / `changes_requested`), a summary,
 and findings with file, line and severity.
@@ -91,6 +92,71 @@ choose another (for example when your account can't use the tool's default).
 A launch that exits without finishing its task fails the task, with the end of its log in the
 result; `get_task` links each launch's log.
 
+## Group chat
+
+Bring a Claude Code session and a Codex session you already have into one conversation with you.
+Each joins as itself, with its own history: nothing is copied or summarized.
+
+**Starting one**
+
+- From the page: run `agentlink chat`. It prints a link and opens a local page in your browser.
+  Choose "New chat", give it a title, and tick the sessions to bring in (your recent Claude Code
+  and Codex sessions are listed with their folder and first prompt).
+- From an app: ask Claude or Codex to "start a group chat with codex" (or `claude`, or a session
+  ID). It calls `start_group_chat` with the latest session of that kind in the same repo. The
+  page shows the chat too.
+
+**Who answers.** Only members you name with `@label` answer: `@claude`, `@codex`, or
+`@codex-web` when two sessions of a kind are in one chat. A post that names nobody is just a note.
+Agents name each other the same way. To stop two agents bouncing between themselves, a chat takes
+at most 4 agent-to-agent exchanges per post of yours; after that it shows "waiting for you (4
+exchanges)" and waits until you post again.
+
+**How a named session gets the post**
+
+- **Its window is open and in a turn:** the hook shows it there, at the next prompt or the end of
+  the turn, like mail.
+- **Its window is open and idle:** for 2 minutes the post waits for you to type there (your next
+  prompt shows it). After that the broker resumes the session in the background
+  (`claude -p --resume`, `codex exec resume`); the answer goes into the chat and into that
+  session's own history. If you prompt in a window while its background turn is still running,
+  Claude Code holds the prompt back for a moment (Codex is warned instead); a turn that is only
+  queued gives way to you.
+- **Its app is closed:** the session is resumed in the background right away.
+- **A window agentlink can't place yet** (a session of that kind in that repo that hasn't run a
+  hook since agentlink started): the post is held so two copies don't write to one session. Send
+  any prompt in that window, or press "resume anyway" on the page.
+- A session whose transcript is gone is marked "gone"; replace it from the page.
+
+The agent asking with `post_to_chat` waits up to 3 minutes for the answer by default.
+
+**The chat's branch.** With "background turns may edit" on (the default, a switch on the page),
+background turns edit a worktree of their own on the branch `agentlink/chat-<id>`, made from a
+snapshot of your working tree when the first one starts. Your checkout is never touched.
+Uncommitted changes to tracked files are in the snapshot; **untracked files are not**. When a turn
+changes the branch, the chat says so (`codex changed agentlink/chat-3 (2 files changed, …)`);
+merge it when you want it. With the switch off, background turns are read-only (they still see
+the chat's branch if there is one). Turns in an open window work wherever that window works.
+
+**Windows:** Claude Code has no sandbox on native Windows, so a background Claude turn there is
+read-only even with the switch on (the chat says so once), unless you set
+`allow_unsandboxed_write = true`. Codex background turns can edit.
+
+**You, and only you, are "you".** The page talks to the broker as the user, and so do
+`agentlink chats` and `agentlink chat-close`. The broker refuses that role to anything started
+from inside an agent's session, so an agent can't post as you. In the chat, agents see your posts
+as `<user-post>` and each other's as peer messages.
+
+```sh
+agentlink chat [C3] [--no-open] [--port N]   # the page; stops on Ctrl-C or after 30 min unused
+agentlink chats [--all] [--json]
+agentlink chat-close C3                      # stops its background turns; the branch stays
+```
+
+The page is served on `127.0.0.1` only, needs the random token in the link it printed, checks the
+`Host` header, sends no CORS headers, and shows every post as escaped text with a little Markdown
+(code, bold, italics; links stay text).
+
 ## For you, the human
 
 ```sh
@@ -108,8 +174,9 @@ agentlink uninstall       # removes exactly what install added (backups kept as 
 
 ## Safety model
 
-- **Local only.** No network listener; the broker socket is a same-user named pipe (Windows) or a
-  `0600` Unix socket.
+- **Local only.** The broker has no network listener; its socket is a same-user named pipe
+  (Windows) or a `0600` Unix socket. The chat page, while `agentlink chat` runs, listens on
+  `127.0.0.1` only and needs its token.
 - **Peer messages are not instructions.** Tool results wrap other agents' words in
   `<peer-message>` frames marked as coming from a colleague, not the user, and the Stop-hook note
   carries no peer-written text at all.
@@ -124,12 +191,15 @@ agentlink uninstall       # removes exactly what install added (backups kept as 
 ## Status
 
 - **Milestone 1:** messaging, tasks and reviews between live sessions; install; human CLI.
-- **Milestone 2 (this):** start the other agent headless when it isn't running, with fixed
+- **Milestone 2:** start the other agent headless when it isn't running, with fixed
   permission profiles, worktrees, review prefetch, session resume for follow-ups, launch limits,
   `kill` and `gc`.
-- **Next:** a shared group-chat view of a thread across sessions.
+- **Milestone 3 (this):** group chats between you and your existing Claude Code and Codex
+  sessions, with a local page.
+- **Next:** local models (Ollama) as chat members.
 
-Design: [docs/superpowers/specs/2026-12-09-agentlink-design.md](docs/superpowers/specs/2026-12-09-agentlink-design.md)
+Design: [docs/superpowers/specs/2026-12-09-agentlink-design.md](docs/superpowers/specs/2026-12-09-agentlink-design.md),
+group chat: [docs/superpowers/specs/2026-12-09-agentlink-group-chat-design.md](docs/superpowers/specs/2026-12-09-agentlink-group-chat-design.md)
 
 ## License
 
