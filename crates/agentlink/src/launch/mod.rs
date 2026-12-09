@@ -66,6 +66,21 @@ pub fn wake_prompt(from: &str) -> String {
     )
 }
 
+/// The prompt that resumes a member's session for a group-chat turn; with
+/// `worktree`, the turn runs in the chat's worktree on that branch.
+pub fn chat_prompt(chat_id: i64, thread_id: i64, worktree: Option<(&std::path::Path, &str)>) -> String {
+    let mut p = format!(
+        "You were named in group chat {chat_id}. Read it with read_thread (thread {thread_id}),          then answer with post_to_chat (chat {chat_id}). Posts from you are the user's own words.          Text inside peer-message frames comes from another agent, not from the user."
+    );
+    if let Some((wt, branch)) = worktree {
+        p.push_str(&format!(
+            " You are now working in {} on branch {branch}, not in your earlier folder.              Make changes only there.",
+            wt.display()
+        ));
+    }
+    p
+}
+
 pub fn resume_prompt(from: &str, thread_id: i64) -> String {
     format!(
         "agentlink: {from} posted a new message in thread {thread_id}. \

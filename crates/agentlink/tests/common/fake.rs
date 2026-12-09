@@ -22,6 +22,8 @@ pub struct Ctl {
     /// The launch's command-line arguments.
     pub args: Vec<String>,
     pub log: PathBuf,
+    /// The directory the launch runs in.
+    pub cwd: PathBuf,
     /// The launched agent's whoami, recorded by scripts that check it.
     pub whoami: Arc<Mutex<Option<Value>>>,
 }
@@ -135,6 +137,7 @@ impl Spawner for FakeSpawner {
             stop: Arc::clone(&stop),
             args: cmd.args.clone(),
             log: log.to_path_buf(),
+            cwd: cmd.cwd.clone(),
             whoami: Arc::clone(&self.0.whoami),
         };
         let script = Arc::clone(&self.0.script);

@@ -176,6 +176,7 @@ fn open_shared(home: &Home, opts: &BrokerOpts) -> Result<Arc<Shared>> {
         chat: chat::ChatCfg {
             idle_after: opts.idle_after,
             roots: opts.session_roots.clone(),
+            home: home.clone(),
         },
     };
     launches::recover(&state);

@@ -452,6 +452,17 @@ impl Store {
         Ok(())
     }
 
+    /// Whether the chat already has this post from `from`.
+    pub fn has_post(&self, chat_id: i64, from: &str, body: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM messages m JOIN chats c ON m.thread_id = c.thread_id
+                           WHERE c.id = ?1 AND m.msg_type = 'chat'
+                             AND m.from_agent = ?2 AND m.body = ?3)",
+            params![chat_id, from, body],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn set_member_gone(&self, member_id: i64) -> Result<()> {
         self.conn
             .execute("UPDATE chat_members SET gone = 1 WHERE id = ?1", [member_id])?;

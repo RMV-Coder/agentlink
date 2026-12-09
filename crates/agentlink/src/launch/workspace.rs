@@ -219,3 +219,50 @@ pub fn remove_worktree(repo: &RepoInfo, path: &Path, git_runner: &dyn CommandRun
     )?;
     Ok(())
 }
+
+/// The branch a group chat's background turns edit.
+pub fn chat_branch(chat_id: i64) -> String {
+    format!("agentlink/chat-{chat_id}")
+}
+
+/// Create a group chat's worktree on a new branch from a snapshot of the
+/// user's tree (`git stash create`: tracked changes, staged or not; the
+/// user's tree is not touched). Returns `(worktree, branch, base_commit)`.
+pub fn prepare_chat(
+    chat_id: i64,
+    repo: &RepoInfo,
+    home: &Home,
+    git_runner: &dyn CommandRunner,
+) -> Result<(PathBuf, String, String)> {
+    let wt = home.chat_worktree_dir(chat_id);
+    let branch = chat_branch(chat_id);
+    let mut base = git(git_runner, &repo.path, &["stash", "create"])?
+        .trim()
+        .to_string();
+    if base.is_empty() {
+        base = git(git_runner, &repo.path, &["rev-parse", "HEAD"])?
+            .trim()
+            .to_string();
+    }
+    if base.is_empty() {
+        bail!("{} has no commit to start the chat's branch from", repo.path.display());
+    }
+    if let Some(parent) = wt.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    git(
+        git_runner,
+        &repo.path,
+        &["worktree", "add", "-b", &branch, &wt.to_string_lossy(), &base],
+    )?;
+    Ok((wt, branch, base))
+}
+
+/// What the chat's worktree changed since `base` (`git diff --shortstat`,
+/// new files included); empty when nothing changed.
+pub fn chat_shortstat(wt: &Path, base: &str, git_runner: &dyn CommandRunner) -> Result<String> {
+    git(git_runner, wt, &["add", "-A", "-N"])?;
+    Ok(git(git_runner, wt, &["diff", "--shortstat", base])?
+        .trim()
+        .to_string())
+}

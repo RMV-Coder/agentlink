@@ -17,7 +17,7 @@ use crate::launch::workspace::remove_worktree;
 use crate::launch::workspace::{Prepared, prepare};
 use crate::launch::{Admit, admit, codex_session_id, resume_prompt, task_prompt, wake_prompt};
 use crate::model::{
-    AgentKind, LaunchInfo, LaunchMode, LaunchStatus, MsgType, TaskInfo, TaskKind, TaskStatus,
+    AgentKind, LaunchInfo, LaunchMode, LaunchStatus, MsgType, RepoInfo, TaskInfo, TaskKind, TaskStatus,
     now_ms,
 };
 use crate::runner::CommandRunner;
@@ -235,8 +235,45 @@ fn fail_launch(shared: &Shared, l: &LaunchInfo, why: &str, log: Option<&Path>) {
     if let Some(t) = l.task_id {
         fail_task(&st, t, why, log);
     }
+    if let Err(e) = super::chat::launch_ended(&st, l, log, None) {
+        eprintln!("agentlink broker: launch L{}: {}", l.id, e.1);
+    }
     drop(st);
     shared.cond.notify_all();
+}
+
+/// A chat's write turn edits the chat's worktree: make it the first time.
+fn ensure_chat_worktree(shared: &Shared, l: &LaunchInfo, repo: &RepoInfo) -> anyhow::Result<()> {
+    let (Some(chat_id), Some(_)) = (l.chat_id, &l.worktree) else {
+        return Ok(());
+    };
+    if shared.lock().store.chat(chat_id)?.worktree.is_some() {
+        return Ok(());
+    }
+    let (wt, branch, base) =
+        crate::launch::workspace::prepare_chat(chat_id, repo, &shared.home, shared.rt.git.as_ref())?;
+    shared
+        .lock()
+        .store
+        .set_chat_worktree(chat_id, &wt, &branch, &base)?;
+    Ok(())
+}
+
+/// What a chat turn that ran in the chat's worktree changed there.
+fn chat_stat(shared: &Shared, l: &LaunchInfo) -> Option<String> {
+    let chat_id = l.chat_id?;
+    let chat = shared.lock().store.chat(chat_id).ok()?;
+    let (wt, base) = (chat.worktree?, chat.base_commit?);
+    if l.workdir.as_deref() != Some(wt.as_path()) {
+        return None;
+    }
+    match crate::launch::workspace::chat_shortstat(&wt, &base, shared.rt.git.as_ref()) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("agentlink broker: chat {chat_id}: {e:#}");
+            None
+        }
+    }
 }
 
 /// After a broker restart: launches that were running are failed, and so are their tasks.
@@ -453,6 +490,9 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
         Ok(v) => v,
         Err(e) => return fail_launch(shared, l, &format!("looking up the launch: {e}"), None),
     };
+    if let Err(e) = ensure_chat_worktree(shared, l, &repo) {
+        return fail_launch(shared, l, &format!("preparing the chat's worktree: {e:#}"), None);
+    }
     let launch_dir = shared.home.launch_dir(l.id);
     if let Err(e) = std::fs::create_dir_all(&launch_dir) {
         return fail_launch(
@@ -611,6 +651,7 @@ fn supervise(
     let sid = (l.kind == AgentKind::Codex)
         .then(|| codex_session_id(&text))
         .flatten();
+    let stat = chat_stat(shared, l);
     let mut st = shared.lock();
     st.stopped.remove(&l.id);
     let keep = i64::try_from(st.cfg.launch.keep_days).unwrap_or(0) * DAY_MS;
@@ -645,6 +686,9 @@ fn supervise(
             ),
         };
         fail_task(&st, t, &why, Some(log));
+    }
+    if let Err(e) = super::chat::launch_ended(&st, l, Some(log), stat.as_deref()) {
+        eprintln!("agentlink broker: launch L{}: {}", l.id, e.1);
     }
     drop(st);
     shared.cond.notify_all();
@@ -817,9 +861,34 @@ pub(crate) fn gc(shared: &Shared) -> Result<serde_json::Value, Fail> {
             Err(e) => eprintln!("agentlink broker: gc {}: {e:#}", wt.display()),
         }
     }
+    // Closed chats' worktrees, past their keep time (their branches stay).
+    let chats = {
+        let st = shared.lock();
+        let mut v = Vec::new();
+        for c in st.store.expired_chat_worktrees(now_ms())? {
+            if let Some(wt) = c.worktree.clone() {
+                v.push((c.id, st.store.repo(c.repo_id)?, wt));
+            }
+        }
+        v
+    };
+    let mut chats_cleared = Vec::new();
+    for (id, repo, wt) in chats {
+        match remove_worktree(&repo, &wt, shared.rt.git.as_ref()) {
+            Ok(()) => {
+                removed += 1;
+                chats_cleared.push(id);
+            }
+            Err(_) if !wt.exists() => chats_cleared.push(id),
+            Err(e) => eprintln!("agentlink broker: gc {}: {e:#}", wt.display()),
+        }
+    }
     let st = shared.lock();
     for wt in &cleared {
         st.store.clear_worktree(wt)?;
+    }
+    for id in chats_cleared {
+        st.store.clear_chat_worktree(id)?;
     }
     let pruned = st.store.prune(now_ms(), st.cfg.launch.retention_days)?;
     Ok(json!({ "worktrees_removed": removed, "threads_pruned": pruned }))

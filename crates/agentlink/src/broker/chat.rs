@@ -4,7 +4,7 @@
 //! A chat is an M1 thread whose posts are `chat`-type messages; who must
 //! answer a post is recorded as deliveries, which [`route`] moves on.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ use crate::model::{
     Message, RepoInfo, now_ms,
 };
 use crate::store::NewLaunch;
+use crate::launch::workspace;
 use crate::sessions::{self, SessionRoots};
 use crate::wire::{ErrorCode, MAX_WAIT_MS, MemberSpec, Request};
 
@@ -31,7 +32,11 @@ pub struct ChatCfg {
     /// An open session counts as idle this long after its turn ended.
     pub idle_after: Duration,
     pub roots: SessionRoots,
+    /// For the chats' worktrees.
+    pub home: crate::paths::Home,
 }
+
+const WINDOWS_CLAUDE: &str = "Claude can't edit in the background on Windows; open its window, or turn on allow_unsandboxed_write.";
 
 /// Who a post is from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,17 +304,6 @@ fn held_line(label: &str) -> String {
     )
 }
 
-/// The prompt that resumes a member's session for a background turn.
-pub(crate) fn chat_prompt(chat: &ChatInfo) -> String {
-    format!(
-        "You were named in group chat {chat}. Read it with read_thread (thread {thread}), \
-         then answer with post_to_chat (chat {chat}). Posts from you are the user's own words. \
-         Text inside peer-message frames comes from another agent, not from the user.",
-        chat = chat.id,
-        thread = chat.thread_id
-    )
-}
-
 /// Move waiting deliveries on: to a window's hook, to a background turn, or
 /// leave them waiting (see `MemberState`).
 pub(crate) fn route(st: &State, now: Instant) -> Result<(), Fail> {
@@ -403,23 +397,98 @@ pub(crate) fn enqueue_chat_launch(
             format!("{}'s session {} is gone", m.label, m.session_id),
         ));
     }
+    let can_write = crate::config::sandbox_available(m.kind) || st.cfg.launch.allow_unsandboxed_write;
+    let chat_wt = |wt: Option<PathBuf>| {
+        (
+            wt.unwrap_or_else(|| st.chat.home.chat_worktree_dir(chat.id)),
+            chat.branch.clone().unwrap_or_else(|| workspace::chat_branch(chat.id)),
+        )
+    };
+    // A write turn edits the chat's worktree (made when it starts); a read
+    // turn sees the chat's changes once there are any.
+    let (mode, worktree) = if chat.may_edit && can_write {
+        (LaunchMode::Write, Some(chat_wt(chat.worktree.clone())))
+    } else {
+        if chat.may_edit && !st.store.has_post(chat.id, "system", WINDOWS_CLAUDE)? {
+            st.store.insert_post(chat.id, "system", WINDOWS_CLAUDE)?;
+        }
+        (LaunchMode::Read, chat.worktree.clone().map(|w| chat_wt(Some(w))))
+    };
+    let workdir = worktree.as_ref().map_or_else(|| m.workdir.clone(), |(w, _)| w.clone());
+    let prompt = crate::launch::chat_prompt(
+        chat.id,
+        chat.thread_id,
+        worktree.as_ref().map(|(w, b)| (w.as_path(), b.as_str())),
+    );
+    let (worktree, branch) = worktree.unzip();
     Ok(st.store.insert_launch(NewLaunch {
         task_id: None,
         thread_id: chat.thread_id,
         kind: m.kind,
         repo_id: m.repo_id,
-        mode: LaunchMode::Read,
+        mode,
         hop: 0,
-        prompt: chat_prompt(chat),
+        prompt,
         resume_of: None,
-        workdir: Some(m.workdir.clone()),
-        worktree: None,
-        branch: None,
+        workdir: Some(workdir),
+        worktree,
+        branch,
         session_id: Some(m.session_id.clone()),
         requester: from.to_string(),
         chat_id: Some(chat.id),
         member_id: Some(m.id),
     })?)
+}
+
+/// A chat turn ended (`supervise`, or it failed to start). Deliveries it
+/// didn't answer fail; `stat` is its worktree's shortstat, when it ran there.
+pub(crate) fn launch_ended(
+    st: &State,
+    l: &LaunchInfo,
+    log: Option<&Path>,
+    stat: Option<&str>,
+) -> Result<(), Fail> {
+    let (Some(chat_id), Some(member_id)) = (l.chat_id, l.member_id) else {
+        return Ok(());
+    };
+    let chat = st.store.chat(chat_id)?;
+    let m = st.store.member(member_id)?;
+    let unanswered: Vec<_> = st
+        .store
+        .deliveries_with_status(&[DeliveryStatus::Launched])?
+        .into_iter()
+        .filter(|d| d.launch_id == Some(l.id))
+        .collect();
+    for d in &unanswered {
+        st.store.set_delivery(
+            d.id,
+            DeliveryStatus::Failed,
+            None,
+            Some(l.id),
+            Some("finished without answering"),
+        )?;
+    }
+    if !unanswered.is_empty() && !chat.closed {
+        let path = log.map_or_else(|| "none".to_string(), |p| p.display().to_string());
+        st.store.insert_post(
+            chat_id,
+            "system",
+            &format!("{} finished without answering (log: {path})", m.label),
+        )?;
+    }
+    if let (Some(stat), Some(branch)) = (stat.filter(|s| !s.is_empty()), &chat.branch)
+        && chat.last_stat.as_deref() != Some(stat)
+    {
+        st.store.set_last_stat(chat_id, stat)?;
+        if !chat.closed {
+            st.store.insert_post(
+                chat_id,
+                "system",
+                &format!("{} changed {branch} ({stat})", m.label),
+            )?;
+        }
+    }
+    route(st, Instant::now())
 }
 
 /// The launcher queued a chat turn (with a new reason): say so in the chat.
@@ -534,6 +603,12 @@ pub(crate) fn handle(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             from_labels,
             timeout_ms,
         } => wait_chat(shared, conn, chat_id, after_id, &from_labels, timeout_ms),
+        Request::ChatClose { chat_id } => {
+            user_only(conn)?;
+            let mut st = shared.lock();
+            close(&mut st, chat_id)?;
+            chat_json(&st, &st.store.chat(chat_id)?)
+        }
         other => {
             let st = shared.lock();
             op(&st, conn, other)
@@ -605,18 +680,25 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
             route(st, Instant::now())?;
             chat_json(st, &st.store.chat(chat_id)?)
         }
-        Request::ChatClose { chat_id } => {
-            user_only(conn)?;
-            close(st, chat_id)?;
-            chat_json(st, &st.store.chat(chat_id)?)
-        }
         Request::StartGroupChat { with, title } => start_group_chat(st, conn, &with, title),
         _ => Err(fail(ErrorCode::Internal, "not a chat request")),
     }
 }
 
-/// Close a chat; its worktree is kept for `keep_days`.
-pub(crate) fn close(st: &State, chat_id: i64) -> Result<(), Fail> {
+/// Close a chat: its background turns stop, and its worktree is kept for
+/// `keep_days` (the branch stays).
+pub(crate) fn close(st: &mut State, chat_id: i64) -> Result<(), Fail> {
+    for l in st.store.launches_with_status(LaunchStatus::Queued)? {
+        if l.chat_id == Some(chat_id) {
+            st.store
+                .set_launch_ended(l.id, LaunchStatus::Killed, Some("the chat was closed"), None, None)?;
+        }
+    }
+    for l in st.store.launches_with_status(LaunchStatus::Running)? {
+        if l.chat_id == Some(chat_id) {
+            st.stopped.insert(l.id);
+        }
+    }
     let chat = st.store.chat(chat_id)?;
     let keep = chat.worktree.as_ref().map(|_| {
         let days = i64::try_from(st.cfg.launch.keep_days).unwrap_or(7);

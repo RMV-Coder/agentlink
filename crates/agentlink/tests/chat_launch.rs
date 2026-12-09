@@ -12,6 +12,7 @@ use agentlink::config::LaunchLimits;
 use agentlink::hooks::HookEvent;
 use agentlink::model::{AgentKind, DeliveryStatus};
 use agentlink::runner::FakeRunner;
+use agentlink::model::LaunchStatus;
 use agentlink::store::Store;
 use agentlink::wire::Request;
 use common::fake::*;
@@ -21,16 +22,55 @@ use serde_json::Value;
 const HELD: &str = "codex may be open in a window agentlink can't identify yet, so the message is held. Send a prompt in that window, or release it from the page.";
 
 fn env(sp: &FakeSpawner) -> (Env, agentlink::sessions::SessionRoots, tempfile::TempDir) {
-    chat_env_with(BrokerOpts {
+    let (e, roots, d) = chat_env_with(BrokerOpts {
         spawner: Arc::new(sp.clone()),
-        git: Arc::new(FakeRunner::default()),
+        git: Arc::new(agentlink::runner::RealRunner),
         gh: Arc::new(FakeRunner::default()),
         tick: Duration::from_millis(50),
         limits_override: Some(LaunchLimits::default()),
         programs_on_path: Some(vec![AgentKind::Claude, AgentKind::Codex]),
         idle_after: Duration::from_millis(1000),
         ..BrokerOpts::default()
-    })
+    });
+    git_init(&e.repo);
+    (e, roots, d)
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// The test repo as a git repo with one commit.
+fn git_init(repo: &std::path::Path) {
+    git(repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(repo, &["add", "."]);
+    git(repo, &["commit", "-q", "-m", "first"]);
+}
+
+fn set_edit(e: &Env, chat: i64, on: bool) {
+    user(e)
+        .call(&Request::ChatSetEdit { chat_id: chat, may_edit: on })
+        .unwrap();
+}
+
+fn chat_wt(e: &Env, chat: i64) -> std::path::PathBuf {
+    agentlink::store::canonical_path(&e.home.root)
+        .unwrap()
+        .join("worktrees")
+        .join(format!("C{chat}"))
+}
+
+fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    agentlink::store::canonical_path(a).unwrap() == agentlink::store::canonical_path(b).unwrap()
 }
 
 fn store(e: &Env) -> Store {
@@ -95,6 +135,7 @@ fn closed_member_is_resumed_with_its_session_id() {
     let sp = FakeSpawner::new(hang());
     let (e, roots, _d) = env(&sp);
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, false);
     let mut u = user(&e);
     post(&mut u, id, "@codex and @claude, thoughts?");
     eventually("two launches", || sp.cmds().len() == 2);
@@ -245,4 +286,153 @@ fn gone_session_posts_line_and_stops() {
     let s = store(&e);
     assert_eq!(s.deliveries_with_status(&[DeliveryStatus::Failed]).unwrap().len(), 1);
     assert!(s.members(id).unwrap().iter().any(|m| m.label == "codex" && m.gone));
+}
+
+// ---- Task 6: background turns ----
+
+/// Write a file where the launch runs, then answer.
+fn write_then_answer(name: &'static str) -> Script {
+    Arc::new(move |c, ctl| {
+        std::fs::write(ctl.cwd.join(name), "x\ny\n").unwrap();
+        let chats = c.call(&Request::ChatList { include_closed: false }).unwrap();
+        let id = chats[0]["id"].as_i64().unwrap();
+        post(c, id, "done");
+        0
+    })
+}
+
+fn answered(e: &Env, n: usize) -> bool {
+    store(e).deliveries_with_status(&[DeliveryStatus::Answered]).unwrap().len() >= n
+}
+
+#[test]
+fn may_edit_runs_write_in_chat_worktree() {
+    let sp = FakeSpawner::new(answer("ok"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, true);
+    post(&mut user(&e), id, "@codex fix it");
+    eventually("the launch", || sp.cmds().len() == 1);
+    let cmd = &sp.cmds()[0];
+    assert!(same_dir(&cmd.cwd, &chat_wt(&e, id)), "{}", cmd.cwd.display());
+    let prompt = cmd.args.last().unwrap();
+    assert!(prompt.contains("You are now working in"), "{prompt}");
+    assert!(prompt.contains("on branch agentlink/chat-"), "{prompt}");
+    let chat = store(&e).chat(id).unwrap();
+    assert_eq!(chat.branch.as_deref(), Some(format!("agentlink/chat-{id}").as_str()));
+    assert_eq!(git(&e.repo, &["branch", "--show-current"]), "main");
+    eventually("the launch to end", || {
+        !store(&e).launches_with_status(LaunchStatus::Exited).unwrap().is_empty()
+    });
+    let l = store(&e).launches_with_status(LaunchStatus::Exited).unwrap();
+    assert_eq!(l[0].mode, agentlink::model::LaunchMode::Write);
+}
+
+#[test]
+fn may_edit_off_runs_read_in_own_folder() {
+    let sp = FakeSpawner::new(answer("ok"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    assert!(store(&e).chat(id).unwrap().may_edit, "on by default");
+    set_edit(&e, id, false);
+    post(&mut user(&e), id, "@codex look");
+    eventually("the launch", || sp.cmds().len() == 1);
+    let cmd = &sp.cmds()[0];
+    assert!(same_dir(&cmd.cwd, &e.repo));
+    assert!(!cmd.args.last().unwrap().contains("You are now working in"));
+    assert!(store(&e).chat(id).unwrap().worktree.is_none());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_claude_downgrades_to_read_with_line() {
+    let sp = FakeSpawner::new(answer("ok"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, true);
+    let mut u = user(&e);
+    post(&mut u, id, "@claude fix it");
+    eventually("the first answer", || answered(&e, 1));
+    post(&mut u, id, "@claude and again");
+    eventually("the second answer", || answered(&e, 2));
+    let cmds = sp.cmds();
+    assert!(cmds.iter().all(|c| same_dir(&c.cwd, &e.repo)));
+    let line = "Claude can't edit in the background on Windows; open its window, or turn on allow_unsandboxed_write.";
+    assert_eq!(system_posts(&e, id).iter().filter(|p| *p == line).count(), 1);
+}
+
+#[test]
+fn read_turn_uses_worktree_once_it_exists() {
+    let sp = FakeSpawner::new(answer("ok"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, true);
+    let mut u = user(&e);
+    post(&mut u, id, "@codex change it");
+    eventually("the first answer", || answered(&e, 1));
+    set_edit(&e, id, false);
+    post(&mut u, id, "@codex now just look");
+    eventually("the second launch", || sp.cmds().len() == 2);
+    let cmd = &sp.cmds()[1];
+    assert!(same_dir(&cmd.cwd, &chat_wt(&e, id)));
+    eventually("both launches to end", || {
+        store(&e).launches_with_status(LaunchStatus::Exited).unwrap().len() == 2
+    });
+    let modes: Vec<_> = store(&e)
+        .launches_with_status(LaunchStatus::Exited)
+        .unwrap()
+        .iter()
+        .map(|l| l.mode)
+        .collect();
+    assert!(modes.contains(&agentlink::model::LaunchMode::Read));
+}
+
+#[test]
+fn launch_without_answer_posts_line() {
+    let sp = FakeSpawner::new(Arc::new(|_, _| 0));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    post(&mut user(&e), id, "@codex say something");
+    eventually("the no-answer line", || !system_posts(&e, id).is_empty());
+    assert_eq!(store(&e).deliveries_with_status(&[DeliveryStatus::Failed]).unwrap().len(), 1);
+    let posts = system_posts(&e, id);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(posts[0].starts_with("codex finished without answering (log: "), "{}", posts[0]);
+    assert!(posts[0].contains("log.txt"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(sp.cmds().len(), 1, "no retry");
+}
+
+#[test]
+fn branch_change_posts_shortstat_once() {
+    let sp = FakeSpawner::new(write_then_answer("new.txt"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, true);
+    let mut u = user(&e);
+    post(&mut u, id, "@codex add a file");
+    let want = format!("codex changed agentlink/chat-{id} (1 file changed, 2 insertions(+))");
+    eventually("the branch line", || system_posts(&e, id).contains(&want));
+    post(&mut u, id, "@codex again (same file, same content)");
+    eventually("the second answer", || answered(&e, 2));
+    std::thread::sleep(Duration::from_millis(200));
+    let n = system_posts(&e, id).iter().filter(|p| p.contains(" changed agentlink/chat-")).count();
+    assert_eq!(n, 1, "{:?}", system_posts(&e, id));
+    assert!(!e.repo.join("new.txt").exists(), "the user's tree is untouched");
+}
+
+#[test]
+fn close_stops_running_chat_launch() {
+    let sp = FakeSpawner::new(hang());
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    post(&mut user(&e), id, "@codex think hard");
+    eventually("the running launch", || {
+        !store(&e).launches_with_status(LaunchStatus::Running).unwrap().is_empty()
+    });
+    user(&e).call(&Request::ChatClose { chat_id: id }).unwrap();
+    eventually("the launch killed", || {
+        !store(&e).launches_with_status(LaunchStatus::Killed).unwrap().is_empty()
+    });
+    assert!(store(&e).chat(id).unwrap().closed);
 }

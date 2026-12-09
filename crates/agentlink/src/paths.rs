@@ -54,6 +54,11 @@ impl Home {
     pub fn worktree_dir(&self, task_id: i64) -> PathBuf {
         self.root.join("worktrees").join(format!("T{task_id}"))
     }
+
+    /// A group chat's worktree (M3).
+    pub fn chat_worktree_dir(&self, chat_id: i64) -> PathBuf {
+        self.root.join("worktrees").join(format!("C{chat_id}"))
+    }
 }
 
 /// The git top-level of `dir`, or `dir` itself.
