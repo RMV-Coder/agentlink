@@ -2,6 +2,7 @@
 //! (Claude Code, Codex) message each other, delegate tasks and cross-review PRs.
 
 pub mod broker;
+pub mod chat_server;
 pub mod cli;
 pub mod client;
 pub mod config;

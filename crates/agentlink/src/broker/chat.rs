@@ -739,6 +739,11 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
             chat_json(st, &st.store.chat(chat_id)?)
         }
         Request::StartGroupChat { with, title } => start_group_chat(st, conn, &with, title),
+        Request::ChatSessions => {
+            user_only(conn)?;
+            let skip = st.store.launched_session_ids()?;
+            to_value(&sessions::recent(&st.chat.roots, 50, &skip))
+        }
         _ => Err(fail(ErrorCode::Internal, "not a chat request")),
     }
 }

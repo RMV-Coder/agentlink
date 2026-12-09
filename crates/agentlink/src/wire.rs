@@ -128,6 +128,8 @@ pub enum Request {
     ChatOpen {
         ancestor_pids: Vec<u32>,
     },
+    /// (user) Recent Claude Code and Codex sessions, to start a chat with.
+    ChatSessions,
     /// (user) Start a group chat with these sessions.
     ChatCreate {
         title: String,

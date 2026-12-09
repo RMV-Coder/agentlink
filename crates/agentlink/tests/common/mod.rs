@@ -159,8 +159,23 @@ pub fn chat_env_with(
     (env_with(opts), roots, dir)
 }
 
+/// Starts nothing: a chat test without a fake agent must never run the real
+/// `claude` or `codex`.
+pub struct NoSpawner;
+
+impl agentlink::launch::spawn::Spawner for NoSpawner {
+    fn spawn(
+        &self,
+        _cmd: &agentlink::launch::command::LaunchCmd,
+        _log: &Path,
+    ) -> std::io::Result<Box<dyn agentlink::launch::spawn::Child>> {
+        Err(std::io::Error::other("tests start no real agent"))
+    }
+}
+
 pub fn chat_env() -> (Env, agentlink::sessions::SessionRoots, tempfile::TempDir) {
     chat_env_with(BrokerOpts {
+        spawner: std::sync::Arc::new(NoSpawner),
         programs_on_path: Some(Vec::new()),
         ..BrokerOpts::default()
     })

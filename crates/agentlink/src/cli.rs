@@ -87,6 +87,17 @@ enum Command {
     },
     /// Remove expired launch worktrees and prune threads past retention.
     Gc,
+    /// Open the group-chat page in your browser (a local web page).
+    Chat {
+        /// Open this chat (`C3` or `3`).
+        chat: Option<String>,
+        /// Print the link without opening a browser.
+        #[arg(long)]
+        no_open: bool,
+        /// Listen on this port instead of a random one.
+        #[arg(long)]
+        port: Option<u16>,
+    },
     /// List group chats (open ones; `--all` adds closed ones).
     Chats {
         #[arg(long)]
@@ -234,6 +245,11 @@ Done. Next:"
         Command::Config => human::config(&home),
         Command::Kill { task } => human::kill(&home, &task),
         Command::Gc => human::gc(&home),
+        Command::Chat {
+            chat,
+            no_open,
+            port,
+        } => human::chat_page(&home, chat.as_deref(), no_open, port),
         Command::Chats { all, json } => human::chats(&home, all, json),
         Command::ChatClose { chat } => human::chat_close(&home, &chat),
         Command::Mcp => {

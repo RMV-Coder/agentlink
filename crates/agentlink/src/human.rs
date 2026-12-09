@@ -341,11 +341,47 @@ pub fn chats(home: &Home, all: bool, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-pub fn chat_close(home: &Home, chat: &str) -> Result<ExitCode> {
-    let id: i64 = chat
-        .trim_start_matches(['C', 'c'])
+fn chat_id(chat: &str) -> Result<i64> {
+    chat.trim_start_matches(['C', 'c'])
         .parse()
-        .map_err(|_| anyhow::anyhow!("{chat:?} is not a chat (use C3 or 3)"))?;
+        .map_err(|_| anyhow::anyhow!("{chat:?} is not a chat (use C3 or 3)"))
+}
+
+/// `agentlink chat`: serve the page until Ctrl-C or 30 minutes with no tab.
+pub fn chat_page(
+    home: &Home,
+    chat: Option<&str>,
+    no_open: bool,
+    port: Option<u16>,
+) -> Result<ExitCode> {
+    let chat = chat.map(chat_id).transpose()?;
+    // Fail now, with the broker's reason, if this can't speak for the user.
+    let mut c = user_client(home)?;
+    if let Some(id) = chat {
+        c.call(&Request::ChatView {
+            chat_id: id,
+            after_id: i64::MAX,
+            wait_ms: 0,
+        })?;
+    }
+    drop(c);
+    let (server, handle) = crate::chat_server::start_on(
+        home.clone(),
+        port.unwrap_or(0),
+        Duration::from_secs(30 * 60),
+    )?;
+    let url = server.url(chat);
+    println!("agentlink chat: {url}");
+    println!("(Ctrl-C to stop; it also stops after 30 minutes with no page open.)");
+    if !no_open && let Err(e) = crate::chat_server::open_browser(&url) {
+        eprintln!("{e:#}; open the link above yourself.");
+    }
+    let _ = handle.join();
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn chat_close(home: &Home, chat: &str) -> Result<ExitCode> {
+    let id = chat_id(chat)?;
     user_client(home)?.call(&Request::ChatClose { chat_id: id })?;
     println!("Closed C{id}. Its branch stays; its worktree is removed after keep_days.");
     Ok(ExitCode::SUCCESS)

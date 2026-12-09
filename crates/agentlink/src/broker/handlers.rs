@@ -200,6 +200,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             from,
         } => wait(shared, &me(conn)?, timeout_ms, thread_id, from.as_deref()),
         r @ (Request::ChatOpen { .. }
+        | Request::ChatSessions
         | Request::ChatCreate { .. }
         | Request::ChatPost { .. }
         | Request::ChatList { .. }
