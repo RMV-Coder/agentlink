@@ -1,6 +1,11 @@
 //! agentlink: a local broker + MCP server that lets AI coding agents
 //! (Claude Code, Codex) message each other, delegate tasks and cross-review PRs.
 
+pub mod broker;
+pub mod cli;
+pub mod client;
+pub mod ipc;
 pub mod model;
 pub mod paths;
 pub mod store;
+pub mod wire;

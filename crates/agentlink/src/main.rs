@@ -1,3 +1,3 @@
-fn main() {
-    println!("agentlink {}", env!("CARGO_PKG_VERSION"));
+fn main() -> std::process::ExitCode {
+    agentlink::cli::run()
 }
