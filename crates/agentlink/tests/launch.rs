@@ -427,7 +427,8 @@ fn third_launch_queues_until_slot_frees() {
             .first()
             .is_some_and(|l| l.reason.as_deref() == Some("2 launches already running"))
     });
-    assert_eq!(sp.cmds().len(), 2);
+    // A launch counts as running from admission; its process starts on its own thread.
+    wait_until("two spawned", || sp.cmds().len() == 2);
     wait_until("queue notice", || {
         has_mail(&mut claude, "2 launches already running")
     });
@@ -461,7 +462,9 @@ fn budget_queues_with_reason() {
             .first()
             .is_some_and(|l| l.reason.as_deref() == Some("launch budget reached (1 per hour)"))
     });
-    assert_eq!(sp.cmds().len(), 1);
+    wait_until("first spawned", || sp.cmds().len() == 1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(sp.cmds().len(), 1, "the second waits for budget");
     wait_until("budget notice", || {
         has_mail(&mut claude, "launch budget reached")
     });
