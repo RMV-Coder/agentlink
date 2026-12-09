@@ -149,6 +149,21 @@ fn codex_config_keeps_other_tables() {
     );
 }
 
+/// Without this, `codex exec` cancels every agentlink call ("user cancelled
+/// MCP tool call") and interactive Codex asks before each one.
+#[test]
+fn codex_entry_pre_approves_agentlink_tools() {
+    let d = dirs();
+    install(&d.paths, &FakeRunner::default()).unwrap();
+    let toml = std::fs::read_to_string(d.paths.codex_dir.join("config.toml")).unwrap();
+    let doc: toml_edit::DocumentMut = toml.parse().unwrap();
+    assert_eq!(
+        doc["mcp_servers"]["agentlink"]["default_tools_approval_mode"].as_str(),
+        Some("approve"),
+        "{toml}"
+    );
+}
+
 #[test]
 fn backup_written_once() {
     let d = dirs();

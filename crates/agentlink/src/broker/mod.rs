@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use interprocess::local_socket::traits::Listener as _;
+use interprocess::local_socket::traits::Stream as _;
 
 use crate::ipc::{self, IpcStream, Listener};
 use crate::paths::Home;
@@ -130,6 +131,13 @@ fn accept_loop(listener: &Listener, shared: &Arc<Shared>, opts: &BrokerOpts) {
         }
         match listener.inner.accept() {
             Ok(stream) => {
+                // On macOS/BSD an accepted socket inherits the listener's
+                // O_NONBLOCK, and interprocess only ever sets the flag, never
+                // clears it. serve_conn needs blocking reads.
+                if let Err(e) = stream.set_nonblocking(false) {
+                    eprintln!("agentlink broker: dropping connection: {e}");
+                    continue;
+                }
                 shared.conns.fetch_add(1, Ordering::SeqCst);
                 let s = Arc::clone(shared);
                 std::thread::spawn(move || {

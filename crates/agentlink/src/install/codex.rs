@@ -43,6 +43,10 @@ pub fn install(p: &Paths) -> Result<()> {
     args.push("mcp");
     ours["args"] = value(args);
     ours["tool_timeout_sec"] = value(60);
+    // agentlink's tools only exchange messages and tasks through the local
+    // broker. Without this, `codex exec` cancels every call and interactive
+    // Codex prompts before each one.
+    ours["default_tools_approval_mode"] = value("approve");
     servers.insert("agentlink", Item::Table(ours));
     std::fs::write(&cfg, doc.to_string()).with_context(|| format!("writing {}", cfg.display()))?;
 

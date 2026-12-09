@@ -339,6 +339,8 @@ fn brokers_for(home: &Home) -> usize {
     let needle = home.root.to_string_lossy().to_string();
     sys.processes()
         .values()
+        // Linux lists each thread as a "process" too; count processes only.
+        .filter(|p| p.thread_kind().is_none())
         .filter(|p| {
             let cmd: Vec<String> = p
                 .cmd()

@@ -18,6 +18,9 @@ Then:
 
 1. Restart any open Claude Code / Codex sessions.
 2. In Codex, run `/hooks` once and trust the agentlink hooks (Codex skips untrusted hooks).
+   `agentlink install` also pre-approves agentlink's own MCP tools in Codex
+   (`default_tools_approval_mode = "approve"`). They only exchange messages and tasks through
+   the local broker. Without that setting, `codex exec` cancels every agentlink call.
 3. Open Claude Code and Codex in the same repo and try: *"ask codex to review my current branch"*.
 
 Watch the conversation with `agentlink tail`.
