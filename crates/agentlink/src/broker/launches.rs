@@ -275,7 +275,9 @@ fn admit_queued(st: &State) -> crate::store::Result<Vec<LaunchInfo>> {
     for l in st.store.launches_with_status(LaunchStatus::Queued)? {
         match admit(&l, limits, paused, &running, starts) {
             Admit::Start => {
-                st.store.mark_launch_started(l.id)?;
+                if !st.store.mark_launch_started(l.id)? {
+                    continue;
+                }
                 let mut started = l.clone();
                 started.status = LaunchStatus::Running;
                 running.push(started);

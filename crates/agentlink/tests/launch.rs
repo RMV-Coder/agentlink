@@ -885,8 +885,10 @@ fn get_task_lists_launches_and_list_agents_launchable() {
     let env = launch_env(&sp, limits());
     let (mut claude, _) = register(&env, AgentKind::Claude, 1);
     let t = delegate(&mut claude, "codex", false);
-    wait_until("running", || {
-        launches(&env, LaunchStatus::Running).len() == 1
+    wait_until("spawned", || {
+        launches(&env, LaunchStatus::Running)
+            .first()
+            .is_some_and(|l| l.log_path.is_some())
     });
     let v = claude.call(&Request::GetTask { id: t }).unwrap();
     let ls = v["launches"].as_array().unwrap();

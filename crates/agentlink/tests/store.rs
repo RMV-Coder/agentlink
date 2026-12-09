@@ -420,3 +420,20 @@ fn prune_keeps_open_task_threads() {
     assert!(s.thread(plain.thread_id).unwrap().is_empty());
     assert_eq!(s.thread(open.thread_id).unwrap().len(), 1);
 }
+
+#[test]
+fn queue_and_start_never_revive_an_ended_launch() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open_in_memory().unwrap();
+    let r = s.ensure_repo(&repo_dir(d.path(), "app")).unwrap();
+    let t = task_in(&s, r.id);
+    let l = s.insert_launch(new_launch(&t, r.id)).unwrap();
+    s.set_launch_ended(l.id, LaunchStatus::Exited, None, None, None)
+        .unwrap();
+    s.set_launch_queued(l.id, "paused").unwrap();
+    assert_eq!(s.launch(l.id).unwrap().status, LaunchStatus::Exited);
+    assert!(!s.mark_launch_started(l.id).unwrap());
+    assert_eq!(s.launch(l.id).unwrap().status, LaunchStatus::Exited);
+    let q = s.insert_launch(new_launch(&t, r.id)).unwrap();
+    assert!(s.mark_launch_started(q.id).unwrap());
+}

@@ -143,11 +143,12 @@ impl Store {
 
     /// Take a slot: the launch counts as running (and against the budget)
     /// while its workspace is prepared and the process starts.
-    pub fn mark_launch_started(&self, id: i64) -> Result<()> {
-        self.update_launch(
-            "UPDATE launches SET status = 'running', reason = NULL, started_at = ?2 WHERE id = ?1",
+    pub fn mark_launch_started(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE launches SET status = 'running', reason = NULL, started_at = ?2
+             WHERE id = ?1 AND status = 'queued'",
             params![id, now_ms()],
-        )
+        )? == 1)
     }
 
     /// Launches still queued or running.
@@ -178,11 +179,13 @@ impl Store {
         )
     }
 
+    /// Record why a queued launch waits (an ended launch stays ended).
     pub fn set_launch_queued(&self, id: i64, reason: &str) -> Result<()> {
-        self.update_launch(
-            "UPDATE launches SET status = 'queued', reason = ?2 WHERE id = ?1",
+        self.conn.execute(
+            "UPDATE launches SET reason = ?2 WHERE id = ?1 AND status = 'queued'",
             params![id, reason],
-        )
+        )?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
