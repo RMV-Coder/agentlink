@@ -169,7 +169,7 @@ Done. Next:"
         }
         Command::Doctor => {
             let paths = install::Paths::detect()?;
-            let checks = install::doctor(&paths, &install::runner::RealRunner, &home);
+            let checks = install::doctor(&paths, &install::runner::RealRunner, &home, None);
             let mut failed = false;
             for c in &checks {
                 let mark = if c.ok {

@@ -86,6 +86,21 @@ pub fn uninstall(p: &Paths, runner: &dyn CommandRunner) -> Result<()> {
     Ok(())
 }
 
+/// The first `program` (with `.exe` on Windows) in the directories of `path`.
+///
+/// Searches only `path`: on Windows, starting a bare program name also looks in
+/// the running executable's own folder, which would make agentlink find itself.
+pub fn find_on_path(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let file = if cfg!(windows) {
+        format!("{program}.exe")
+    } else {
+        program.to_string()
+    };
+    std::env::split_paths(path)
+        .map(|d| d.join(&file))
+        .find(|p| p.is_file())
+}
+
 /// One `doctor` line.
 #[derive(Debug, Clone)]
 pub struct Check {
@@ -119,7 +134,13 @@ fn ran_ok(runner: &dyn CommandRunner, program: &str, args: &[&str]) -> (bool, St
     }
 }
 
-pub fn doctor(p: &Paths, runner: &dyn CommandRunner, home: &crate::paths::Home) -> Vec<Check> {
+/// `path_var` is the `PATH` to search for agentlink (the process's own when `None`).
+pub fn doctor(
+    p: &Paths,
+    runner: &dyn CommandRunner,
+    home: &crate::paths::Home,
+    path_var: Option<std::ffi::OsString>,
+) -> Vec<Check> {
     let mut out = Vec::new();
     let mut check = |name: &str, ok: bool, detail: String, required: bool| {
         out.push(Check {
@@ -129,15 +150,14 @@ pub fn doctor(p: &Paths, runner: &dyn CommandRunner, home: &crate::paths::Home) 
             required,
         });
     };
-    let on_path = runner
-        .run("agentlink", &["--version"])
-        .is_ok_and(|o| o.status.success());
-    check(
-        "agentlink on PATH",
-        on_path,
-        p.exe.display().to_string(),
-        false,
-    );
+    let found = path_var
+        .or_else(|| std::env::var_os("PATH"))
+        .and_then(|path| find_on_path("agentlink", &path));
+    let detail = match &found {
+        Some(f) => f.display().to_string(),
+        None => "not found (optional: agentlink is registered by full path)".into(),
+    };
+    check("agentlink on PATH", found.is_some(), detail, false);
     let (ok, d) = ran_ok(runner, "claude", &["--version"]);
     check("claude installed", ok, d, false);
     let (ok, d) = ran_ok(runner, "claude", &["mcp", "get", "agentlink"]);

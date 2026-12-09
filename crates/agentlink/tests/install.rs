@@ -159,3 +159,56 @@ fn backup_written_once() {
     let bak = d.paths.claude_dir.join("settings.json.agentlink-bak");
     assert_eq!(std::fs::read_to_string(bak).unwrap(), "{\"first\":true}");
 }
+
+#[test]
+fn find_on_path_searches_only_path() {
+    let t = tempfile::tempdir().unwrap();
+    let with = t.path().join("with");
+    let without = t.path().join("without");
+    std::fs::create_dir_all(&with).unwrap();
+    std::fs::create_dir_all(&without).unwrap();
+    let name = if cfg!(windows) {
+        "agentlink.exe"
+    } else {
+        "agentlink"
+    };
+    std::fs::write(with.join(name), b"").unwrap();
+    let only_without = std::env::join_paths([&without]).unwrap();
+    assert_eq!(
+        agentlink::install::find_on_path("agentlink", &only_without),
+        None
+    );
+    let both = std::env::join_paths([&without, &with]).unwrap();
+    assert_eq!(
+        agentlink::install::find_on_path("agentlink", &both),
+        Some(with.join(name))
+    );
+}
+
+#[test]
+fn doctor_on_path_check_uses_path_not_exe_dir() {
+    let d = dirs();
+    let home = agentlink::paths::Home::at(d._t.path().join("home"));
+    let broker =
+        agentlink::broker::spawn_in_thread(home.clone(), agentlink::broker::BrokerOpts::default())
+            .unwrap();
+    let empty = d._t.path().join("empty-path");
+    std::fs::create_dir_all(&empty).unwrap();
+    let path_var = std::env::join_paths([&empty]).unwrap();
+    // FakeRunner makes every program "run": the check must not rely on that.
+    let checks =
+        agentlink::install::doctor(&d.paths, &FakeRunner::default(), &home, Some(path_var));
+    let on_path = checks
+        .iter()
+        .find(|c| c.name == "agentlink on PATH")
+        .unwrap();
+    assert!(!on_path.ok, "{on_path:?}");
+    assert!(
+        checks
+            .iter()
+            .find(|c| c.name == "broker reachable")
+            .unwrap()
+            .ok
+    );
+    broker.shutdown();
+}
