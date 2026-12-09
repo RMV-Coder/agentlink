@@ -1,0 +1,174 @@
+//! Shared data types: what the store returns, the wire carries and tools print.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Maximum message body size (spec §7.1).
+pub const BODY_CAP: usize = 64 * 1024;
+
+macro_rules! str_enum {
+    ($name:ident { $($variant:ident => $s:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum $name { $($variant),+ }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $s),+ }
+            }
+            pub fn parse(s: &str) -> Option<Self> {
+                match s { $($s => Some(Self::$variant),)+ _ => None }
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+    };
+}
+
+str_enum!(AgentKind { Claude => "claude", Codex => "codex", Other => "other" });
+str_enum!(Origin { Live => "live", Launched => "launched" });
+str_enum!(MsgType {
+    Message => "message",
+    Task => "task",
+    ReviewRequest => "review_request",
+    Status => "status",
+    Result => "result",
+});
+str_enum!(MsgState { Queued => "queued", Delivered => "delivered", Read => "read" });
+str_enum!(TaskKind { Task => "task", Review => "review" });
+str_enum!(TaskStatus {
+    Open => "open",
+    Claimed => "claimed",
+    InProgress => "in_progress",
+    Done => "done",
+    Failed => "failed",
+    Cancelled => "cancelled",
+});
+str_enum!(Verdict { Approve => "approve", Comment => "comment", ChangesRequested => "changes_requested" });
+
+impl TaskStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    pub file: String,
+    #[serde(default)]
+    pub line: Option<u32>,
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewResult {
+    pub verdict: Verdict,
+    pub summary: String,
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoInfo {
+    pub id: i64,
+    pub name: String,
+    pub path: PathBuf,
+    pub network: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentInfo {
+    /// `"{kind}@{repo_name}#{seq}"`, e.g. `claude@agentlink#1`.
+    pub id: String,
+    pub kind: AgentKind,
+    pub repo: String,
+    pub origin: Origin,
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessageSummary {
+    pub id: i64,
+    pub thread_id: i64,
+    pub from: String,
+    pub msg_type: MsgType,
+    pub subject: Option<String>,
+    /// First 200 characters of the body.
+    pub preview: String,
+    pub task_id: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    pub thread_id: i64,
+    pub from: String,
+    /// The bound recipient agent, or `None` while still addressed to a kind.
+    pub to: Option<String>,
+    pub msg_type: MsgType,
+    pub subject: Option<String>,
+    pub body: String,
+    pub refs: Value,
+    pub task_id: Option<i64>,
+    pub hop: u32,
+    pub state: MsgState,
+    pub created_at: i64,
+}
+
+impl Message {
+    pub fn summary(&self) -> MessageSummary {
+        MessageSummary {
+            id: self.id,
+            thread_id: self.thread_id,
+            from: self.from.clone(),
+            msg_type: self.msg_type,
+            subject: self.subject.clone(),
+            preview: preview(&self.body),
+            task_id: self.task_id,
+            created_at: self.created_at,
+        }
+    }
+}
+
+/// First 200 characters (not bytes) of `body`.
+pub fn preview(body: &str) -> String {
+    body.chars().take(200).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskInfo {
+    pub id: i64,
+    pub thread_id: i64,
+    pub kind: TaskKind,
+    pub requester: String,
+    pub assignee: Option<String>,
+    pub to: String,
+    pub title: String,
+    pub instructions: String,
+    pub write: bool,
+    pub pr: Option<String>,
+    pub branch: Option<String>,
+    pub base_branch: Option<String>,
+    pub focus: Option<String>,
+    pub status: TaskStatus,
+    pub result: Option<Value>,
+    pub hop: u32,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Unix time in milliseconds.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
