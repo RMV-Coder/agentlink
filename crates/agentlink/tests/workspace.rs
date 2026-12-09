@@ -300,3 +300,31 @@ fn remove_worktree_keeps_branch() {
     assert!(!wt.exists());
     assert!(git(&f.repo.path, &["branch", "--list"]).contains("agentlink/T5"));
 }
+
+/// Inside the review worktree `HEAD` is the branch itself, so the base must be
+/// named (the live smoke's reviewer took "against HEAD" as an empty diff).
+#[test]
+fn review_branch_names_the_base_it_diffed_against() {
+    let f = fixture();
+    git(&f.repo.path, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(f.repo.path.join("b.txt"), "two\n").unwrap();
+    git(&f.repo.path, &["add", "."]);
+    git(&f.repo.path, &["commit", "-q", "-m", "second"]);
+    git(&f.repo.path, &["switch", "-q", "main"]);
+    let mut t = task(8, TaskKind::Review);
+    t.branch = Some("feature".into());
+    let p = prepare(
+        &t,
+        LaunchMode::Review,
+        &f.repo,
+        &f.home,
+        1,
+        &RealRunner,
+        &FakeRunner::default(),
+    )
+    .unwrap();
+    let ctx = p.context.unwrap();
+    assert!(ctx.contains("against main"), "{ctx}");
+    assert!(ctx.contains("git diff main...feature"), "{ctx}");
+    assert!(!ctx.contains("HEAD"), "{ctx}");
+}

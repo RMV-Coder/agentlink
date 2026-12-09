@@ -85,6 +85,9 @@ launches run normally.
 a time, and a hop limit (`max_hop`, 3) so agents can't keep launching each other. A launch that
 has to wait is queued, with the reason shown to whoever asked and in `agentlink ps`.
 
+Launches use each tool's default model; set `codex_model` or `claude_model` under `[launch]` to
+choose another (for example when your account can't use the tool's default).
+
 A launch that exits without finishing its task fails the task, with the end of its log in the
 result; `get_task` links each launch's log.
 

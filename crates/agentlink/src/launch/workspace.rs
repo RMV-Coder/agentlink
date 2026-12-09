@@ -47,6 +47,23 @@ fn git(runner: &dyn CommandRunner, repo: &Path, args: &[&str]) -> Result<String>
     run(runner, "git", &all)
 }
 
+/// The repo's current branch, or its commit when detached: a name that means
+/// the same thing inside a review worktree, where `HEAD` is the branch itself.
+fn current_head(runner: &dyn CommandRunner, repo: &Path) -> String {
+    [
+        &["symbolic-ref", "--short", "-q", "HEAD"][..],
+        &["rev-parse", "--short", "HEAD"][..],
+    ]
+    .iter()
+    .find_map(|args| {
+        git(runner, repo, args)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
+    .unwrap_or_else(|| "HEAD".into())
+}
+
 pub fn prepare(
     task: &TaskInfo,
     mode: LaunchMode,
@@ -102,15 +119,17 @@ pub fn prepare(
                     &repo.path,
                     &["worktree", "add", "--detach", &wt_s, branch],
                 )?;
-                let base = task.base_branch.as_deref().unwrap_or("HEAD");
-                let stat = git(
-                    git_runner,
-                    &repo.path,
-                    &["diff", &format!("{base}...{branch}"), "--stat"],
-                )?;
+                let base = match task.base_branch.clone() {
+                    Some(b) => b,
+                    None => current_head(git_runner, &repo.path),
+                };
+                let range = format!("{base}...{branch}");
+                let stat = git(git_runner, &repo.path, &["diff", &range, "--stat"])?;
                 Ok(in_worktree(
                     None,
-                    Some(format!("Branch {branch} against {base}:\n{stat}")),
+                    Some(format!(
+                        "Branch {branch} against {base} (git diff {range}):\n{stat}"
+                    )),
                 ))
             } else {
                 // Nothing named to check out: review the repo as it is.
