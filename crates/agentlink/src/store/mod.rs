@@ -3,6 +3,7 @@
 //! One connection, used behind the broker's mutex. Times are unix millis.
 
 mod agents;
+mod chats;
 mod launches;
 mod messages;
 mod repos;
@@ -136,6 +137,56 @@ CREATE TABLE launches (
 CREATE INDEX launches_status ON launches(status);
 CREATE INDEX launches_thread ON launches(thread_id);
 ALTER TABLE tasks ADD COLUMN context TEXT;
+",
+    r"
+ALTER TABLE agents ADD COLUMN session_id TEXT;
+ALTER TABLE launches ADD COLUMN chat_id INTEGER;
+ALTER TABLE launches ADD COLUMN member_id INTEGER;
+CREATE TABLE chats (
+    id INTEGER PRIMARY KEY,
+    thread_id INTEGER NOT NULL UNIQUE REFERENCES threads(id),
+    title TEXT NOT NULL,
+    repo_id INTEGER NOT NULL REFERENCES repos(id),
+    may_edit INTEGER NOT NULL DEFAULT 1,
+    closed INTEGER NOT NULL DEFAULT 0,
+    ai_deliveries INTEGER NOT NULL DEFAULT 0,
+    capped_noted INTEGER NOT NULL DEFAULT 0,
+    worktree TEXT,
+    branch TEXT,
+    base_commit TEXT,
+    last_stat TEXT,
+    keep_until INTEGER,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE chat_members (
+    id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    label TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    repo_id INTEGER NOT NULL REFERENCES repos(id),
+    workdir TEXT NOT NULL,
+    gone INTEGER NOT NULL DEFAULT 0,
+    told INTEGER NOT NULL DEFAULT 0,
+    released INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(chat_id, label),
+    UNIQUE(chat_id, session_id)
+);
+CREATE INDEX chat_members_session ON chat_members(session_id);
+CREATE TABLE chat_deliveries (
+    id INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL REFERENCES chats(id),
+    post_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL REFERENCES chat_members(id),
+    by_ai INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    agent_id TEXT,
+    launch_id INTEGER,
+    pushed INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX chat_deliveries_status ON chat_deliveries(status);
 ",
 ];
 

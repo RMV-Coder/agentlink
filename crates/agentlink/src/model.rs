@@ -39,6 +39,16 @@ str_enum!(MsgType {
     ReviewRequest => "review_request",
     Status => "status",
     Result => "result",
+    Chat => "chat",
+});
+str_enum!(DeliveryStatus {
+    Pending => "pending",
+    Assigned => "assigned",
+    Launched => "launched",
+    Answered => "answered",
+    Capped => "capped",
+    Failed => "failed",
+    Dropped => "dropped",
 });
 str_enum!(MsgState { Queued => "queued", Delivered => "delivered", Read => "read" });
 str_enum!(TaskKind { Task => "task", Review => "review" });
@@ -205,6 +215,60 @@ pub struct LaunchInfo {
     pub started_at: Option<i64>,
     pub ended_at: Option<i64>,
     pub keep_until: Option<i64>,
+}
+
+/// A group chat (spec M3 §5.2): an M1 thread with members.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatInfo {
+    pub id: i64,
+    pub thread_id: i64,
+    pub title: String,
+    pub repo_id: i64,
+    /// "background turns may edit" (on by default).
+    pub may_edit: bool,
+    pub closed: bool,
+    /// AI-to-AI deliveries since the user last acted (the loop cap).
+    pub ai_deliveries: u32,
+    pub worktree: Option<PathBuf>,
+    pub branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub last_stat: Option<String>,
+}
+
+/// One session in a group chat.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatMember {
+    pub id: i64,
+    pub chat_id: i64,
+    /// What others name it by: `@{label}`.
+    pub label: String,
+    pub kind: AgentKind,
+    pub session_id: String,
+    pub repo_id: i64,
+    /// Where the session last worked.
+    pub workdir: PathBuf,
+    /// Its session no longer exists.
+    pub gone: bool,
+    /// Its window has been told it is in the chat.
+    pub told: bool,
+    /// The user chose to resume it even though it may be open.
+    pub released: bool,
+}
+
+/// One named member of one post: how it is getting to them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Delivery {
+    pub id: i64,
+    pub chat_id: i64,
+    pub post_id: i64,
+    pub member_id: i64,
+    /// Caused by an AI's post (counts toward the cap).
+    pub by_ai: bool,
+    pub status: DeliveryStatus,
+    pub agent_id: Option<String>,
+    pub launch_id: Option<i64>,
+    pub pushed: bool,
+    pub reason: Option<String>,
 }
 
 /// Unix time in milliseconds.
