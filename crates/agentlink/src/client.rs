@@ -51,20 +51,28 @@ impl Client {
         Self::connect_or_spawn_with(home, &exe)
     }
 
-    /// Connect, starting `exe daemon` detached if no broker answers; waits up to 3 s.
+    /// Connect, starting `exe daemon` detached if no broker answers; waits up to 10 s.
     pub fn connect_or_spawn_with(home: &Home, exe: &Path) -> Result<Client> {
         if let Ok(c) = Self::connect(home) {
             return Ok(c);
         }
-        spawn_daemon(home, exe)?;
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let start = Instant::now();
+        let mut child = spawn_daemon(home, exe)?;
         loop {
             match Self::connect(home) {
                 Ok(c) => return Ok(c),
-                Err(e) if Instant::now() >= deadline => {
-                    return Err(e).context("the agentlink broker did not start within 3 s");
+                Err(e) if start.elapsed() >= Duration::from_secs(10) => {
+                    return Err(e).context("the agentlink broker did not start within 10 s");
                 }
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                Err(_) => {
+                    // Our daemon exits at once if a broker that is still shutting
+                    // down holds the lock; only then start another, so a slow
+                    // duplicate can never outlive the one that won.
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        child = spawn_daemon(home, exe)?;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
         }
     }
@@ -80,7 +88,33 @@ impl Client {
     }
 }
 
-fn spawn_daemon(home: &Home, exe: &Path) -> Result<()> {
+/// Windows: stop child processes from inheriting this process's standard
+/// handles. Without this the long-lived broker would hold the MCP server's
+/// stdout pipe open and the host would never see EOF. `Command` still passes
+/// the handles it is told to (it duplicates them for the child explicitly).
+#[cfg(windows)]
+fn make_std_handles_private() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle has no preconditions; SetHandleInformation only
+        // changes the inherit flag of a handle we own (failure is ignored).
+        unsafe {
+            let h = GetStdHandle(which);
+            if !h.is_null() && h != INVALID_HANDLE_VALUE {
+                SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+fn spawn_daemon(home: &Home, exe: &Path) -> Result<std::process::Child> {
+    #[cfg(windows)]
+    make_std_handles_private();
     std::fs::create_dir_all(home.log_dir())?;
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -88,7 +122,8 @@ fn spawn_daemon(home: &Home, exe: &Path) -> Result<()> {
         .open(home.log_dir().join("daemon.log"))?;
     let mut cmd = Command::new(exe);
     cmd.arg("daemon")
-        .env("AGENTLINK_HOME", &home.root)
+        .arg("--home")
+        .arg(&home.root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(log));
@@ -101,8 +136,8 @@ fn spawn_daemon(home: &Home, exe: &Path) -> Result<()> {
         // Break away from the host's job object (so the broker outlives the
         // session that started it) when the job allows it; otherwise not.
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB);
-        if cmd.spawn().is_ok() {
-            return Ok(());
+        if let Ok(child) = cmd.spawn() {
+            return Ok(child);
         }
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
@@ -111,6 +146,5 @@ fn spawn_daemon(home: &Home, exe: &Path) -> Result<()> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    cmd.spawn().context("starting the agentlink broker")?;
-    Ok(())
+    cmd.spawn().context("starting the agentlink broker")
 }

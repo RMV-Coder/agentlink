@@ -23,7 +23,13 @@ struct Cli {
 enum Command {
     /// Run the broker (started automatically; you rarely need this).
     #[command(hide = true)]
-    Daemon,
+    Daemon {
+        /// Data directory (defaults to $AGENTLINK_HOME or the per-user data dir).
+        #[arg(long)]
+        home: Option<std::path::PathBuf>,
+    },
+    /// Run the MCP server on stdio (Claude Code / Codex start this).
+    Mcp,
 }
 
 pub fn run() -> ExitCode {
@@ -40,7 +46,10 @@ pub fn run() -> ExitCode {
 fn dispatch(cli: Cli) -> Result<ExitCode> {
     let home = Home::resolve()?;
     match cli.command {
-        Command::Daemon => match broker::serve(home, BrokerOpts::default()) {
+        Command::Daemon { home: explicit } => match broker::serve(
+            explicit.map(Home::at).unwrap_or(home),
+            BrokerOpts::default(),
+        ) {
             Ok(()) => Ok(ExitCode::SUCCESS),
             Err(e)
                 if e.downcast_ref::<std::io::Error>()
@@ -51,5 +60,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             Err(e) => Err(e),
         },
+        Command::Mcp => {
+            crate::mcp::run(home)?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
