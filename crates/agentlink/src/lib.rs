@@ -9,6 +9,7 @@ pub mod hooks;
 pub mod human;
 pub mod install;
 pub mod ipc;
+pub mod launch;
 pub mod mcp;
 pub mod model;
 pub mod paths;
