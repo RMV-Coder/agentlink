@@ -235,7 +235,8 @@ fn fail_launch(shared: &Shared, l: &LaunchInfo, why: &str, log: Option<&Path>) {
 
 /// After a broker restart: launches that were running are failed, and so are their tasks.
 pub(crate) fn recover(st: &State) {
-    match st.store.fail_running_on_open() {
+    let keep = i64::try_from(st.cfg.launch.keep_days).unwrap_or(0) * DAY_MS;
+    match st.store.fail_running_on_open(Some(now_ms() + keep)) {
         Ok(failed) => {
             for l in failed {
                 if let Some(t) = l.task_id {
@@ -250,7 +251,10 @@ pub(crate) fn recover(st: &State) {
 /// One pass: hand stale tasks over, then admit and start queued launches.
 pub fn tick(shared: &Arc<Shared>) {
     let to_start = {
-        let st = shared.lock();
+        let mut st = shared.lock();
+        if st.cfg_error.is_some() {
+            reload_config(&mut st, &shared.home);
+        }
         grace_fallback(&st);
         match admit_queued(&st) {
             Ok(v) => v,
@@ -261,9 +265,38 @@ pub fn tick(shared: &Arc<Shared>) {
         }
     };
     shared.cond.notify_all();
+    // Each on its own thread: a slow `gh` or `git fetch` holds up only its launch.
     for l in to_start {
-        start(shared, &l);
+        let s = Arc::clone(shared);
+        std::thread::spawn(move || start(&s, &l));
     }
+}
+
+/// While agentlink.toml is invalid, pick it up again once it is fixed.
+fn reload_config(st: &mut State, home: &crate::paths::Home) {
+    if let Ok(mut cfg) = crate::config::Config::load(home) {
+        if let Some(l) = &st.limits_override {
+            cfg.launch = l.clone();
+        }
+        st.cfg = cfg;
+        st.cfg_error = None;
+    }
+}
+
+/// A queued task launch is moot once someone has the task, or it has ended.
+fn task_taken(st: &State, l: &LaunchInfo) -> crate::store::Result<Option<String>> {
+    let Some(t) = l.task_id else {
+        return Ok(None);
+    };
+    if l.resume_of.is_some() {
+        return Ok(None);
+    }
+    let task = st.store.task(t)?;
+    Ok(match (&task.assignee, task.status) {
+        (Some(a), _) => Some(format!("not started: T{t} was taken by {a}")),
+        (None, s) if s != TaskStatus::Open => Some(format!("not started: T{t} is {s}")),
+        _ => None,
+    })
 }
 
 fn admit_queued(st: &State) -> crate::store::Result<Vec<LaunchInfo>> {
@@ -273,7 +306,18 @@ fn admit_queued(st: &State) -> crate::store::Result<Vec<LaunchInfo>> {
     let mut starts = st.store.starts_since(now_ms() - 60 * 60 * 1000)?;
     let mut to_start = Vec::new();
     for l in st.store.launches_with_status(LaunchStatus::Queued)? {
-        match admit(&l, limits, paused, &running, starts) {
+        if let Some(why) = task_taken(st, &l)? {
+            st.store
+                .set_launch_ended(l.id, LaunchStatus::Killed, Some(&why), None, None)?;
+            continue;
+        }
+        let verdict = match &st.cfg_error {
+            Some(e) => Admit::Queue(format!(
+                "agentlink.toml is invalid, so launches wait until it is fixed: {e}"
+            )),
+            None => admit(&l, limits, paused, &running, starts),
+        };
+        match verdict {
             Admit::Start => {
                 if !st.store.mark_launch_started(l.id)? {
                     continue;
@@ -328,9 +372,8 @@ fn grace_fallback(st: &State) {
         let Some(live) = opener.to.as_deref() else {
             continue;
         };
-        if st.registry.get(live).is_none()
-            || now - opener.created_at < i64::try_from(grace).unwrap_or(i64::MAX / 60_000) * 60_000
-        {
+        // A session that has since left falls back the same way.
+        if now - opener.created_at < i64::try_from(grace).unwrap_or(i64::MAX / 60_000) * 60_000 {
             continue;
         }
         let Ok(agent) = st.store.agent(live) else {
@@ -435,8 +478,19 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
             return fail_launch(shared, l, &format!("preparing the workspace: {e:#}"), None);
         }
     };
-    if let (Some(ctx), Some(t)) = (&prepared.context, l.task_id) {
-        let _ = shared.lock().store.set_task_context(t, ctx);
+    {
+        let st = shared.lock();
+        if let Err(e) = st.store.set_launch_workspace(
+            l.id,
+            &prepared.workdir,
+            prepared.worktree.as_deref(),
+            prepared.branch.as_deref(),
+        ) {
+            eprintln!("agentlink broker: launch L{}: {e}", l.id);
+        }
+        if let (Some(ctx), Some(t)) = (&prepared.context, l.task_id) {
+            let _ = st.store.set_task_context(t, ctx);
+        }
     }
     let new_sid = (l.kind == AgentKind::Claude && l.session_id.is_none()).then(new_session_id);
     let exe = agentlink_exe();
@@ -507,7 +561,8 @@ fn supervise(
     let started = Instant::now();
     let (status, reason) = loop {
         if shared.is_shutting_down() {
-            // The next broker marks it failed (`recover`).
+            // Nothing will watch it any more; the next broker marks it failed (`recover`).
+            let _ = child.kill();
             return;
         }
         let stopped = shared.lock().stopped.contains(&l.id);
@@ -553,8 +608,16 @@ fn supervise(
     ) {
         eprintln!("agentlink broker: launch L{}: {e}", l.id);
     }
+    // A live session may have claimed the task before this launch registered.
+    let launched_as = st.store.launch(l.id).ok().and_then(|x| x.agent_id);
+    let someone_else_has_it = l
+        .task_id
+        .and_then(|t| st.store.task(t).ok())
+        .and_then(|task| task.assignee)
+        .is_some_and(|a| Some(a) != launched_as);
     if let Some(t) = l.task_id
         && status != LaunchStatus::Killed
+        && !someone_else_has_it
     {
         let why = match status {
             LaunchStatus::TimedOut => {
@@ -573,8 +636,17 @@ fn supervise(
 }
 
 /// Run `tick` every `rt.tick` until shutdown.
+/// Also collects garbage at start and hourly: expired worktrees, then old threads.
 pub fn run_ticker(shared: &Arc<Shared>) {
+    const GC_EVERY: Duration = Duration::from_secs(60 * 60);
+    let mut last_gc: Option<Instant> = None;
     while !shared.is_shutting_down() {
+        if last_gc.is_none_or(|t| t.elapsed() >= GC_EVERY) {
+            if let Err(e) = gc(shared) {
+                eprintln!("agentlink broker: gc: {}", e.1);
+            }
+            last_gc = Some(Instant::now());
+        }
         tick(shared);
         std::thread::sleep(shared.rt.tick);
     }
@@ -582,21 +654,33 @@ pub fn run_ticker(shared: &Arc<Shared>) {
 
 /// Spec §7.3: a new message into the thread of a finished launch whose
 /// session can still be resumed (and isn't running anywhere) resumes it.
+///
+/// Only a message for that agent resumes it: one sent to it by id, or to its
+/// kind (and repo) and not yet delivered, which is then bound to it. Returns
+/// whether the message is now that agent's (resumed or already on its way).
 pub(crate) fn maybe_resume(
     st: &State,
     from: &str,
     from_hop: u32,
-    thread_id: i64,
-) -> Result<(), Fail> {
+    msg: &crate::model::Message,
+    to_kind: AgentKind,
+    to_repo_id: i64,
+) -> Result<bool, Fail> {
+    let thread_id = msg.thread_id;
     let Some(prev) = st.store.resumable_launch(thread_id, now_ms())? else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(agent) = prev.agent_id.as_deref() else {
-        return Ok(());
+        return Ok(false);
     };
-    if agent == from || st.registry.get(agent).is_some() {
-        return Ok(());
+    let for_agent = match msg.to.as_deref() {
+        Some(to) => to == agent,
+        None => to_kind == prev.kind && to_repo_id == prev.repo_id,
+    };
+    if !for_agent || agent == from || st.registry.get(agent).is_some() {
+        return Ok(false);
     }
+    st.store.bind_message(msg.id, agent)?;
     let busy = st
         .store
         .launches_with_status(LaunchStatus::Queued)?
@@ -604,7 +688,7 @@ pub(crate) fn maybe_resume(
         .chain(st.store.launches_with_status(LaunchStatus::Running)?)
         .any(|l| l.thread_id == thread_id);
     if busy {
-        return Ok(());
+        return Ok(true);
     }
     let hop = (from_hop + 1).max(prev.hop);
     let max_hop = st.cfg.launch.max_hop;
@@ -619,7 +703,7 @@ pub(crate) fn maybe_resume(
             format!("{agent} was not resumed: hop limit ({max_hop}) reached"),
             json!({}),
         );
-        return Ok(());
+        return Ok(true);
     }
     st.store.insert_launch(NewLaunch {
         task_id: prev.task_id,
@@ -636,7 +720,7 @@ pub(crate) fn maybe_resume(
         session_id: prev.session_id.clone(),
         requester: from.to_string(),
     })?;
-    Ok(())
+    Ok(true)
 }
 
 /// Stop a task's launches: queued ones end now, running ones are killed by

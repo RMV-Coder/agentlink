@@ -79,6 +79,10 @@ pub struct State {
     pub programs: Vec<AgentKind>,
     /// Running launches to kill (`kill`, `cancel_task`); their supervisors do it.
     pub stopped: std::collections::HashSet<i64>,
+    /// Why agentlink.toml could not be used: launches wait until it is fixed.
+    pub cfg_error: Option<String>,
+    /// Test override of `[launch]`, kept for config reloads.
+    pub limits_override: Option<crate::config::LaunchLimits>,
 }
 
 /// Which of claude / codex are installed.
@@ -139,10 +143,13 @@ impl Drop for BrokerHandle {
 fn open_shared(home: &Home, opts: &BrokerOpts) -> Result<Arc<Shared>> {
     let store = Store::open(&home.db_path()).context("opening the agentlink database")?;
     store.reset_online()?;
-    let mut cfg = Config::load(home).unwrap_or_else(|e| {
-        eprintln!("agentlink broker: {e:#}; using the default launch settings");
-        Config::default()
-    });
+    let (mut cfg, cfg_error) = match Config::load(home) {
+        Ok(c) => (c, None),
+        Err(e) => {
+            eprintln!("agentlink broker: {e:#}; launches wait until it is fixed");
+            (Config::default(), Some(format!("{e:#}")))
+        }
+    };
     if let Some(l) = &opts.limits_override {
         cfg.launch = l.clone();
     }
@@ -155,14 +162,10 @@ fn open_shared(home: &Home, opts: &BrokerOpts) -> Result<Arc<Shared>> {
             .clone()
             .unwrap_or_else(detect_programs),
         stopped: std::collections::HashSet::new(),
+        cfg_error,
+        limits_override: opts.limits_override.clone(),
     };
     launches::recover(&state);
-    if let Err(e) = state
-        .store
-        .prune(crate::model::now_ms(), state.cfg.launch.retention_days)
-    {
-        eprintln!("agentlink broker: pruning old threads: {e}");
-    }
     Ok(Arc::new(Shared {
         state: Mutex::new(state),
         cond: Condvar::new(),

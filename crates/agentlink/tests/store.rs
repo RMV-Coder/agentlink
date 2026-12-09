@@ -334,11 +334,16 @@ fn running_launches_fail_on_reopen() {
         (l.id, q.id)
     };
     let s = Store::open(&db).unwrap();
-    let failed = s.fail_running_on_open().unwrap();
+    let failed = s.fail_running_on_open(Some(123)).unwrap();
     assert_eq!(failed.iter().map(|l| l.id).collect::<Vec<_>>(), [id]);
     let l = s.launch(id).unwrap();
     assert_eq!(l.status, LaunchStatus::Failed);
     assert_eq!(l.reason.as_deref(), Some("broker restarted"));
+    assert_eq!(
+        l.keep_until,
+        Some(123),
+        "its worktree is kept like any other"
+    );
     assert_eq!(s.launch(queued).unwrap().status, LaunchStatus::Queued);
 }
 
@@ -436,4 +441,27 @@ fn queue_and_start_never_revive_an_ended_launch() {
     assert_eq!(s.launch(l.id).unwrap().status, LaunchStatus::Exited);
     let q = s.insert_launch(new_launch(&t, r.id)).unwrap();
     assert!(s.mark_launch_started(q.id).unwrap());
+}
+
+#[test]
+fn prune_keeps_threads_whose_launch_still_holds_a_worktree() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open_in_memory().unwrap();
+    let r = s.ensure_repo(&repo_dir(d.path(), "app")).unwrap();
+    let t = task_in(&s, r.id);
+    s.set_task_status(t.id, TaskStatus::Done, None).unwrap();
+    let wt = d.path().join("wt");
+    let l = s.insert_launch(new_launch(&t, r.id)).unwrap();
+    s.set_launch_running(l.id, &wt, Some(&wt), None, 7, &d.path().join("log"), None)
+        .unwrap();
+    s.set_launch_ended(l.id, LaunchStatus::Exited, None, None, Some(0))
+        .unwrap();
+    let day = 24 * 60 * 60 * 1000;
+    assert_eq!(
+        s.prune(now_ms() + 41 * day, 30).unwrap(),
+        0,
+        "gc must remove it first"
+    );
+    s.clear_worktree(&wt).unwrap();
+    assert_eq!(s.prune(now_ms() + 41 * day, 30).unwrap(), 1);
 }

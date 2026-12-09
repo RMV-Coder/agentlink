@@ -229,10 +229,9 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 task_id: None,
                 hop: me.hop,
             })?;
-            if thread_id.is_some() {
-                super::launches::maybe_resume(st, &me.id, me.hop, m.thread_id)?;
-            }
-            if wake && to_agent.is_none() && st.programs.contains(&to_kind) {
+            let resumed = thread_id.is_some()
+                && super::launches::maybe_resume(st, &me.id, me.hop, &m, to_kind, to_repo_id)?;
+            if wake && !resumed && to_agent.is_none() && st.programs.contains(&to_kind) {
                 super::launches::enqueue_wake(
                     st,
                     &me.id,
@@ -282,7 +281,7 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 task_id: orig.task_id,
                 hop: me.hop,
             })?;
-            super::launches::maybe_resume(st, &me.id, me.hop, m.thread_id)?;
+            super::launches::maybe_resume(st, &me.id, me.hop, &m, to_kind, to_repo_id)?;
             Ok(json!({ "message_id": m.id, "thread_id": m.thread_id }))
         }
         other => super::tasks::task_op(st, me, other),

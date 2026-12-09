@@ -4,7 +4,7 @@ mod common;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use agentlink::broker::BrokerOpts;
@@ -898,4 +898,307 @@ fn get_task_lists_launches_and_list_agents_launchable() {
     let agents = claude.call(&Request::ListAgents).unwrap();
     assert_eq!(agents["launchable"], json!(["claude", "codex"]));
     sp.release_all();
+}
+
+// ---- whole-branch review fixes ----
+
+#[test]
+fn queued_launch_dropped_when_live_session_claims() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    claude.call(&Request::SetPaused { paused: true }).unwrap();
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("queued", || {
+        launches(&env, LaunchStatus::Queued)
+            .first()
+            .is_some_and(|l| l.reason.is_some())
+    });
+    let (mut codex, codex_id) = register(&env, AgentKind::Codex, 2);
+    codex
+        .call(&Request::UpdateTask {
+            id: t,
+            status: TaskStatus::Claimed,
+            note: None,
+        })
+        .unwrap();
+    claude.call(&Request::SetPaused { paused: false }).unwrap();
+    wait_until("launch dropped", || {
+        launches(&env, LaunchStatus::Queued).is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(sp.cmds().is_empty(), "nothing started");
+    let task = store(&env).task(t).unwrap();
+    assert_eq!(task.status, TaskStatus::Claimed);
+    assert_eq!(task.assignee.as_deref(), Some(codex_id.as_str()));
+}
+
+#[test]
+fn exit_after_someone_else_claimed_does_not_fail_task() {
+    let sp = FakeSpawner::new(hang());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("running", || {
+        launches(&env, LaunchStatus::Running)
+            .first()
+            .is_some_and(|l| l.agent_id.is_some())
+    });
+    let (_codex, codex_id) = register(&env, AgentKind::Codex, 2);
+    // As if that live session had claimed it just before the launch registered.
+    store(&env)
+        .set_task_status(t, TaskStatus::Claimed, Some(&codex_id))
+        .unwrap();
+    sp.release(0);
+    wait_until("launch ended", || {
+        launches(&env, LaunchStatus::Running).is_empty()
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(task_status(&env, t), TaskStatus::Claimed);
+}
+
+#[test]
+fn send_to_kind_in_finished_thread_resumes_once_and_delivers() {
+    let sp = FakeSpawner::new(complete_then_answer());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("first launch exited", || {
+        store(&env)
+            .launches_for_task(t)
+            .unwrap()
+            .first()
+            .is_some_and(|l| l.status == LaunchStatus::Exited)
+    });
+    let thread = store(&env).task(t).unwrap().thread_id;
+    claude
+        .call(&Request::Send {
+            to: "codex".into(),
+            body: "a follow-up".into(),
+            subject: None,
+            thread_id: Some(thread),
+            wake: true,
+        })
+        .unwrap();
+    wait_until("resumed answer", || {
+        has_mail(&mut claude, "resumed and answering")
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let cmds = sp.cmds();
+    assert_eq!(cmds.len(), 2, "one resume, no extra wake launch");
+    assert_eq!(cmds[1].args[0..3], ["exec", "resume", "S1"]);
+}
+
+#[test]
+fn message_to_someone_else_in_thread_does_not_resume() {
+    let sp = FakeSpawner::new(complete_then_answer());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("first launch exited", || {
+        store(&env)
+            .launches_for_task(t)
+            .unwrap()
+            .first()
+            .is_some_and(|l| l.status == LaunchStatus::Exited)
+    });
+    let thread = store(&env).task(t).unwrap().thread_id;
+    let (_other, other_id) = register(&env, AgentKind::Claude, 3);
+    claude
+        .call(&Request::Send {
+            to: other_id,
+            body: "not for codex".into(),
+            subject: None,
+            thread_id: Some(thread),
+            wake: false,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(sp.cmds().len(), 1, "codex was not resumed");
+}
+
+#[test]
+fn task_for_a_session_that_left_falls_back() {
+    let sp = FakeSpawner::new(complete());
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let (codex, codex_id) = register(&env, AgentKind::Codex, 2);
+    let t = delegate(&mut claude, "codex", false);
+    assert_eq!(
+        store(&env).task_message(t).unwrap().to.as_deref(),
+        Some(codex_id.as_str())
+    );
+    drop(codex);
+    wait_until("codex offline", || {
+        !store(&env).agent(&codex_id).unwrap().online
+    });
+    // The grace period passes.
+    let db = rusqlite::Connection::open(env.home.db_path()).unwrap();
+    db.execute(
+        "UPDATE messages SET created_at = created_at - 600000 WHERE task_id = ?1",
+        [t],
+    )
+    .unwrap();
+    wait_until("task done by a launch", || {
+        task_status(&env, t) == TaskStatus::Done
+    });
+}
+
+struct Gate(Mutex<bool>, Condvar);
+
+impl Gate {
+    fn open(&self) {
+        *self.0.lock().unwrap() = true;
+        self.1.notify_all();
+    }
+}
+
+/// Opens the gate when dropped, so a failed test can't hang the broker.
+struct Opener(Arc<Gate>);
+
+impl Drop for Opener {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
+/// A `gh` that blocks until the gate opens, then fails.
+struct BlockingGh(Arc<Gate>);
+
+impl agentlink::runner::CommandRunner for BlockingGh {
+    fn run(&self, _: &str, _: &[&str]) -> std::io::Result<std::process::Output> {
+        let mut open = self.0.0.lock().unwrap();
+        while !*open {
+            open = self.0.1.wait(open).unwrap();
+        }
+        Err(std::io::Error::other("gh unavailable"))
+    }
+}
+
+#[test]
+fn slow_review_prefetch_does_not_hold_up_other_launches() {
+    let sp = FakeSpawner::new(complete());
+    let gate = Arc::new(Gate(Mutex::new(false), Condvar::new()));
+    let env = env_with(BrokerOpts {
+        spawner: Arc::new(sp.clone()),
+        git: Arc::new(FakeRunner::default()),
+        gh: Arc::new(BlockingGh(Arc::clone(&gate))),
+        tick: Duration::from_millis(50),
+        limits_override: Some(limits()),
+        programs_on_path: Some(vec![AgentKind::Claude, AgentKind::Codex]),
+        ..BrokerOpts::default()
+    });
+    let _opener = Opener(Arc::clone(&gate));
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    claude
+        .call(&Request::RequestReview {
+            to: "codex".into(),
+            pr: Some("12".into()),
+            branch: None,
+            focus: None,
+        })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let t = delegate(&mut claude, "codex", false);
+    wait_until("the read task ran", || {
+        task_status(&env, t) == TaskStatus::Done
+    });
+}
+
+#[test]
+fn spawn_failure_still_records_the_worktree() {
+    let sp = FakeSpawner::new(complete());
+    *sp.0.fail.lock().unwrap() = Some(std::io::ErrorKind::NotFound);
+    let env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let t = delegate(&mut claude, "codex", true);
+    wait_until("task failed", || task_status(&env, t) == TaskStatus::Failed);
+    let l = &store(&env).launches_for_task(t).unwrap()[0];
+    assert_eq!(
+        l.worktree.as_deref(),
+        Some(env.home.worktree_dir(t).as_path())
+    );
+}
+
+#[test]
+fn invalid_config_queues_launches_with_the_reason() {
+    let sp = FakeSpawner::new(complete());
+    let env = env_with_config(
+        BrokerOpts {
+            spawner: Arc::new(sp.clone()),
+            git: Arc::new(FakeRunner::default()),
+            gh: Arc::new(FakeRunner::default()),
+            tick: Duration::from_millis(50),
+            programs_on_path: Some(vec![AgentKind::Claude, AgentKind::Codex]),
+            ..BrokerOpts::default()
+        },
+        Some("[profiles.review]\ncodex_sandbox = \"danger-full-access\"\n"),
+    );
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    delegate(&mut claude, "codex", false);
+    wait_until("queued with the reason", || {
+        launches(&env, LaunchStatus::Queued)
+            .first()
+            .and_then(|l| l.reason.clone())
+            .is_some_and(|r| r.contains("agentlink.toml"))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(sp.cmds().is_empty());
+}
+
+#[test]
+fn broker_shutdown_stops_running_launches() {
+    let sp = FakeSpawner::new(hang());
+    let mut env = launch_env(&sp, limits());
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    delegate(&mut claude, "codex", false);
+    wait_until("running", || {
+        launches(&env, LaunchStatus::Running)
+            .first()
+            .is_some_and(|l| l.pid.is_some())
+    });
+    drop(claude);
+    env.broker.take().unwrap().shutdown();
+    let stop = Arc::clone(&sp.0.stops.lock().unwrap()[0]);
+    wait_until("child killed", || stop.load(Ordering::SeqCst));
+}
+
+#[test]
+fn option_like_refs_are_rejected() {
+    let env = env();
+    let (mut claude, _) = register(&env, AgentKind::Claude, 1);
+    let reviews = [
+        (Some("--output=x"), None),
+        (None, Some("-x")),
+        (None, Some("--output=/tmp/x")),
+    ];
+    for (pr, branch) in reviews {
+        let e = claude
+            .call(&Request::RequestReview {
+                to: "codex".into(),
+                pr: pr.map(String::from),
+                branch: branch.map(String::from),
+                focus: None,
+            })
+            .unwrap_err();
+        assert_eq!(
+            agentlink::client::error_code(&e),
+            Some(agentlink::wire::ErrorCode::Invalid),
+            "{e:#}"
+        );
+    }
+    let e = claude
+        .call(&Request::DelegateTask {
+            to: "codex".into(),
+            title: "t".into(),
+            instructions: "i".into(),
+            write: true,
+            repo: None,
+            base_branch: Some("--orphan".into()),
+        })
+        .unwrap_err();
+    assert_eq!(
+        agentlink::client::error_code(&e),
+        Some(agentlink::wire::ErrorCode::Invalid)
+    );
 }

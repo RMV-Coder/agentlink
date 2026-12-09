@@ -30,9 +30,40 @@ impl Child for RealChild {
     fn try_wait(&mut self) -> io::Result<Option<i32>> {
         Ok(self.0.try_wait()?.map(|s| s.code().unwrap_or(-1)))
     }
+    /// Stop the agent and everything it started: on Windows the child is
+    /// often a `.cmd` shim whose node/codex process would outlive it.
     fn kill(&mut self) -> io::Result<()> {
-        self.0.kill()
+        if self.0.try_wait()?.is_none() {
+            kill_tree(self.0.id());
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        Ok(())
     }
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+/// The child leads its own process group (see `command`): signal all of it.
+#[cfg(unix)]
+fn kill_tree(pid: u32) {
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 fn command(program: &str, cmd: &LaunchCmd, log: &File) -> io::Result<Command> {
@@ -53,6 +84,11 @@ fn command(program: &str, cmd: &LaunchCmd, log: &File) -> io::Result<Command> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         c.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        c.process_group(0);
     }
     Ok(c)
 }

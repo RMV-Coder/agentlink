@@ -53,12 +53,20 @@ pub fn new_session_id() -> String {
 
 const CMD_META: &[char] = &['%', '"', '^', '&', '|', '<', '>', '\n', '\r'];
 
-/// An argument must survive a Windows `.cmd` shim and must not bypass permissions.
+/// An argument must survive a Windows `.cmd` shim.
 pub fn check_arg(a: &str) -> Result<()> {
     if let Some(c) = a.chars().find(|c| CMD_META.contains(c)) {
         bail!("launch argument {a:?} contains {c:?}, which can't be passed safely");
     }
-    check_value(a)
+    Ok(())
+}
+
+/// The prompt carries repo names and peer text: characters a `.cmd` shim
+/// would misread become spaces rather than failing the launch.
+fn safe_prompt(p: &str) -> String {
+    p.chars()
+        .map(|c| if CMD_META.contains(&c) { ' ' } else { c })
+        .collect()
 }
 
 /// Variables from the host session that must not leak into a launched agent:
@@ -101,7 +109,7 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
         AgentKind::Claude => {
             let mut args = vec![
                 "-p".to_string(),
-                ctx.prompt.to_string(),
+                safe_prompt(ctx.prompt),
                 "--output-format".into(),
                 "json".into(),
                 "--permission-mode".into(),
@@ -123,6 +131,10 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
             }}});
             files.push((mcp_path.clone(), serde_json::to_string_pretty(&mcp)?));
             args.extend([
+                // A review checkout belongs to the PR's author: never load
+                // its project or local settings (hooks, permissions, env).
+                "--setting-sources".into(),
+                "user".into(),
                 "--strict-mcp-config".into(),
                 "--mcp-config".into(),
                 path_str(&mcp_path),
@@ -175,18 +187,18 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
             ] {
                 args.extend(["-c".into(), c]);
             }
-            args.push(ctx.prompt.to_string());
+            args.push(safe_prompt(ctx.prompt));
             ("codex".to_string(), args)
         }
         AgentKind::Other => bail!("agentlink can only launch claude or codex"),
     };
     for a in &args {
         check_arg(a)?;
+        // Flags are where a bypass would be; values come from validated config.
+        if a.starts_with('-') {
+            check_value(a)?;
+        }
     }
-    for (_, content) in &files {
-        check_value(content)?;
-    }
-    check_arg(&path_str(ctx.workdir))?;
     Ok(LaunchCmd {
         program,
         args,

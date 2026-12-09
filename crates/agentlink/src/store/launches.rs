@@ -188,6 +188,22 @@ impl Store {
         Ok(())
     }
 
+    /// Record where a launch works as soon as it is prepared, so a launch
+    /// that then fails to start still has its worktree found by gc.
+    pub fn set_launch_workspace(
+        &self,
+        id: i64,
+        workdir: &Path,
+        worktree: Option<&Path>,
+        branch: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE launches SET workdir = ?2, worktree = ?3, branch = ?4 WHERE id = ?1",
+            params![id, s(workdir), worktree.map(s), branch],
+        )?;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn set_launch_running(
         &self,
@@ -276,7 +292,8 @@ impl Store {
     }
 
     /// After a broker restart, nothing is supervising launches marked running.
-    pub fn fail_running_on_open(&self) -> Result<Vec<LaunchInfo>> {
+    /// Their worktrees are kept until `keep_until`, like any finished launch's.
+    pub fn fail_running_on_open(&self, keep_until: Option<i64>) -> Result<Vec<LaunchInfo>> {
         let running = self.launches_with_status(LaunchStatus::Running)?;
         for l in &running {
             self.set_launch_ended(
@@ -284,7 +301,7 @@ impl Store {
                 LaunchStatus::Failed,
                 Some("broker restarted"),
                 None,
-                None,
+                keep_until,
             )?;
         }
         running
@@ -310,7 +327,8 @@ impl Store {
                AND NOT EXISTS (SELECT 1 FROM tasks k WHERE k.thread_id = t.id
                                AND k.status NOT IN ('done', 'failed', 'cancelled'))
                AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.thread_id = t.id
-                               AND l.status IN ('queued', 'running'))",
+                               AND (l.status IN ('queued', 'running')
+                                    OR l.worktree IS NOT NULL))",
             [cutoff],
         )?;
         tx.execute(

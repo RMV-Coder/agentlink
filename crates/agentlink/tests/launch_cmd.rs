@@ -274,17 +274,7 @@ fn launch_env_drops_host_session_vars() {
 
 #[test]
 fn check_arg_rejects_cmd_metachars() {
-    for bad in [
-        "a%b",
-        "a\"b",
-        "a\nb",
-        "a&b",
-        "a|b",
-        "a<b",
-        "a>b",
-        "a^b",
-        "x --dangerously-y",
-    ] {
+    for bad in ["a%b", "a\"b", "a\nb", "a&b", "a|b", "a<b", "a>b", "a^b"] {
         assert!(check_arg(bad).is_err(), "{bad:?}");
     }
     for good in [
@@ -301,8 +291,12 @@ fn check_arg_rejects_cmd_metachars() {
 fn bad_path_is_an_error_not_a_panic() {
     let cfg = Config::default();
     let mut d = dirs();
-    d.0 = Path::new("C:\\100%\\repo").to_path_buf();
+    // The home path is an argument (the MCP server's env); the workdir is only the cwd.
+    d.2 = Path::new("C:\\100%\\home").to_path_buf();
     assert!(build(&ctx(AgentKind::Codex, &cfg.profiles.review, &d, None), &[]).is_err());
+    let mut d = dirs();
+    d.0 = Path::new("C:\\100%\\repo").to_path_buf();
+    build(&ctx(AgentKind::Codex, &cfg.profiles.review, &d, None), &[]).unwrap();
 }
 
 #[test]
@@ -345,5 +339,44 @@ fn codex_resume_uses_only_options_resume_accepts() {
             cmd.args
         );
         assert_eq!(cmd.cwd, d.0);
+    }
+}
+
+/// A review checkout is the PR author's: its `.claude/settings.json` (hooks,
+/// permissions, env) must not load.
+#[test]
+fn claude_launch_loads_user_settings_only() {
+    let cfg = Config::default();
+    let d = dirs();
+    for p in [
+        &cfg.profiles.review,
+        &cfg.profiles.read,
+        &cfg.profiles.write,
+    ] {
+        let cmd = build(&ctx(AgentKind::Claude, p, &d, None), &[]).unwrap();
+        assert!(
+            has_pair(&cmd, "--setting-sources", "user"),
+            "{:?}",
+            cmd.args
+        );
+    }
+}
+
+/// Repo names and peer text end up in the prompt: an ordinary name such as
+/// `yolov8-train` or `R&D` must not fail the launch.
+#[test]
+fn prompt_with_odd_repo_names_still_builds() {
+    let cfg = Config::default();
+    let d = dirs();
+    for kind in [AgentKind::Claude, AgentKind::Codex] {
+        let mut c = ctx(kind, &cfg.profiles.read, &d, None);
+        c.prompt = "Task T3 from claude@yolov8-train#1 in R&D <x> 100% \"done\" ^ | dangerously";
+        let cmd = build(&c, &[]).unwrap();
+        let p = cmd
+            .args
+            .iter()
+            .find(|a| a.contains("yolov8-train"))
+            .unwrap();
+        assert!(!p.contains(['&', '<', '>', '%', '"', '^', '|']), "{p}");
     }
 }

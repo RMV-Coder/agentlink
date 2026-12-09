@@ -219,6 +219,20 @@ fn with_repo(to: &str, repo: Option<&str>) -> String {
     }
 }
 
+/// `pr`, `branch` and `base_branch` reach git and gh as arguments: a value
+/// that looks like an option (`--output=…`) would be read as one.
+fn check_ref(name: &str, v: Option<&str>) -> Result<(), Fail> {
+    match v {
+        Some(v) if v.is_empty() || v.starts_with('-') || v.contains(char::is_whitespace) => {
+            Err(fail(
+                ErrorCode::Invalid,
+                format!("{name} {v:?} is not a valid name"),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_task(
     st: &State,
@@ -234,6 +248,13 @@ fn open_task(
     focus: Option<String>,
     refs: Value,
 ) -> Result<TaskInfo, Fail> {
+    for (name, v) in [
+        ("pr", &pr),
+        ("branch", &branch),
+        ("base_branch", &base_branch),
+    ] {
+        check_ref(name, v.as_deref())?;
+    }
     let (to_agent, to_kind, to_repo_id) = resolve_target(st, &me.id, me.repo_id, to)?;
     let unbound = to_agent.is_none();
     let task = st.store.insert_task(NewTask {

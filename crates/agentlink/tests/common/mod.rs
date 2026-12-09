@@ -34,11 +34,19 @@ pub fn env() -> Env {
 }
 
 pub fn env_with(opts: BrokerOpts) -> Env {
+    env_with_config(opts, None)
+}
+
+/// Like `env_with`, with `agentlink.toml` written before the broker starts.
+pub fn env_with_config(opts: BrokerOpts, config: Option<&str>) -> Env {
     let home_dir = tempfile::tempdir().unwrap();
     let repo_dir = tempfile::tempdir().unwrap();
     let repo = repo_dir.path().join("app");
     std::fs::create_dir_all(&repo).unwrap();
     let home = Home::at(home_dir.path().to_path_buf());
+    if let Some(text) = config {
+        std::fs::write(agentlink::config::config_path(&home), text).unwrap();
+    }
     let broker = spawn_in_thread(home.clone(), opts).unwrap();
     Env {
         home,
