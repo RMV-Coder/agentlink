@@ -160,7 +160,9 @@ pub(crate) fn enqueue_wake(
         .launches_with_status(LaunchStatus::Queued)?
         .into_iter()
         .chain(st.store.launches_with_status(LaunchStatus::Running)?)
-        .any(|l| l.task_id.is_none() && l.kind == kind && l.repo_id == repo_id);
+        .any(|l| {
+            l.task_id.is_none() && l.chat_id.is_none() && l.kind == kind && l.repo_id == repo_id
+        });
     if !already {
         st.store.insert_launch(NewLaunch {
             task_id: None,
@@ -260,6 +262,9 @@ pub fn tick(shared: &Arc<Shared>) {
             reload_config(&mut st, &shared.home);
         }
         grace_fallback(&st);
+        if let Err(e) = super::chat::route(&st, Instant::now()) {
+            eprintln!("agentlink broker: group chats: {}", e.1);
+        }
         match admit_queued(&st) {
             Ok(v) => v,
             Err(e) => {
@@ -335,6 +340,12 @@ fn admit_queued(st: &State) -> crate::store::Result<Vec<LaunchInfo>> {
             Admit::Queue(reason) => {
                 if l.reason.as_deref() != Some(reason.as_str()) {
                     st.store.set_launch_queued(l.id, &reason)?;
+                    if l.chat_id.is_some() {
+                        if let Err(e) = super::chat::launch_queued(st, &l, &reason) {
+                            eprintln!("agentlink broker: launch L{}: {}", l.id, e.1);
+                        }
+                        continue;
+                    }
                     let (subject, body) = match l.task_id {
                         Some(t) => (format!("T{t}: queued"), format!("T{t} is queued: {reason}")),
                         None => (
@@ -671,6 +682,10 @@ pub(crate) fn maybe_resume(
     to_repo_id: i64,
 ) -> Result<bool, Fail> {
     let thread_id = msg.thread_id;
+    // A group chat's thread routes its own posts (chat.rs).
+    if st.store.chat_by_thread(thread_id)?.is_some() {
+        return Ok(false);
+    }
     let Some(prev) = st.store.resumable_launch(thread_id, now_ms())? else {
         return Ok(false);
     };

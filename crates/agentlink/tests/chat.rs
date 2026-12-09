@@ -46,7 +46,8 @@ fn user_post_names_member_creates_delivery() {
     assert_eq!(v["post"]["from"], "you");
     assert_eq!(v["named"][0]["label"], "codex");
     let s = store(&e);
-    let d = s.deliveries_with_status(&[DeliveryStatus::Pending]).unwrap();
+    // Nobody has codex open, so its turn is resumed in the background.
+    let d = s.deliveries_with_status(&[DeliveryStatus::Launched]).unwrap();
     assert_eq!(d.len(), 1);
     assert!(!d[0].by_ai);
     assert_eq!(s.member(d[0].member_id).unwrap().label, "codex");

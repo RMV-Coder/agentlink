@@ -11,9 +11,12 @@ use serde_json::{Value, json};
 
 use super::handlers::{Conn, Fail, Reply, fail, me, to_value};
 use super::{Shared, State};
+use super::registry::Turn;
 use crate::model::{
-    AgentKind, ChatInfo, ChatMember, DeliveryStatus, Message, RepoInfo, now_ms,
+    AgentKind, ChatInfo, ChatMember, DeliveryStatus, LaunchInfo, LaunchMode, LaunchStatus,
+    Message, RepoInfo, now_ms,
 };
+use crate::store::NewLaunch;
 use crate::sessions::{self, SessionRoots};
 use crate::wire::{ErrorCode, MAX_WAIT_MS, MemberSpec, Request};
 
@@ -228,7 +231,7 @@ pub(crate) fn post(
             .insert_delivery(chat_id, msg.id, m.id, by_ai, status)?;
         named.push((m.clone(), status));
     }
-    route(st)?;
+    route(st, Instant::now())?;
     let named = named
         .into_iter()
         .map(|(m, status)| {
@@ -243,21 +246,211 @@ pub(crate) fn post(
     Ok((msg, named))
 }
 
-/// Move waiting deliveries on (Task 5 fills this in).
-pub(crate) fn route(_st: &State) -> Result<(), Fail> {
+/// Where a member is, for routing a delivery to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MemberState {
+    /// Its window is in a turn (or hasn't said): the hook shows it.
+    Busy(String),
+    /// Its window ended a turn this long ago.
+    Idle(String, Duration),
+    /// A window of its kind in its repo hasn't said which session it is.
+    MaybeOpen,
+    /// A background turn (this launch) is queued or running for it.
+    Working(i64),
+    Closed,
+    Gone,
+}
+
+pub(crate) fn member_state(st: &State, m: &ChatMember, now: Instant) -> MemberState {
+    if m.gone {
+        return MemberState::Gone;
+    }
+    let working = [LaunchStatus::Queued, LaunchStatus::Running]
+        .into_iter()
+        .filter_map(|s| st.store.launches_with_status(s).ok())
+        .flatten()
+        .find(|l| l.member_id == Some(m.id));
+    if let Some(l) = working {
+        return MemberState::Working(l.id);
+    }
+    if let Some((id, live)) = st
+        .registry
+        .iter()
+        .find(|(_, l)| l.session_id.as_deref() == Some(m.session_id.as_str()))
+    {
+        return match live.turn {
+            Turn::IdleSince(t) => MemberState::Idle(id.clone(), now.saturating_duration_since(t)),
+            _ => MemberState::Busy(id.clone()),
+        };
+    }
+    let maybe = st.registry.iter().any(|(_, l)| {
+        !l.launched && l.kind == m.kind && l.repo_id == m.repo_id && l.session_id.is_none()
+    });
+    if maybe && !m.released {
+        return MemberState::MaybeOpen;
+    }
+    MemberState::Closed
+}
+
+fn held_line(label: &str) -> String {
+    format!(
+        "{label} may be open in a window agentlink can't identify yet, so the message is held. \
+         Send a prompt in that window, or release it from the page."
+    )
+}
+
+/// The prompt that resumes a member's session for a background turn.
+pub(crate) fn chat_prompt(chat: &ChatInfo) -> String {
+    format!(
+        "You were named in group chat {chat}. Read it with read_thread (thread {thread}), \
+         then answer with post_to_chat (chat {chat}). Posts from you are the user's own words. \
+         Text inside peer-message frames comes from another agent, not from the user.",
+        chat = chat.id,
+        thread = chat.thread_id
+    )
+}
+
+/// Move waiting deliveries on: to a window's hook, to a background turn, or
+/// leave them waiting (see `MemberState`).
+pub(crate) fn route(st: &State, now: Instant) -> Result<(), Fail> {
+    // Shown to nobody yet and its window went away: route it again.
+    for d in st.store.deliveries_with_status(&[DeliveryStatus::Assigned])? {
+        let online = d.agent_id.as_deref().is_some_and(|a| st.registry.get(a).is_some());
+        if !d.pushed && !online {
+            st.store
+                .set_delivery(d.id, DeliveryStatus::Pending, None, None, d.reason.as_deref())?;
+        }
+    }
+    for d in st.store.deliveries_with_status(&[DeliveryStatus::Pending])? {
+        let chat = st.store.chat(d.chat_id)?;
+        if chat.closed {
+            continue;
+        }
+        let m = st.store.member(d.member_id)?;
+        match member_state(st, &m, now) {
+            MemberState::Busy(a) => {
+                st.store
+                    .set_delivery(d.id, DeliveryStatus::Assigned, Some(&a), None, None)?;
+            }
+            MemberState::Idle(_, idle) if idle < st.chat.idle_after => {}
+            MemberState::Idle(..) | MemberState::Closed => {
+                let from = st.store.message(d.post_id)?.from;
+                match enqueue_chat_launch(st, &chat, &m, &from) {
+                    Ok(l) => st.store.set_delivery(
+                        d.id,
+                        DeliveryStatus::Launched,
+                        None,
+                        Some(l.id),
+                        None,
+                    )?,
+                    Err(e) => st.store.set_delivery(
+                        d.id,
+                        DeliveryStatus::Failed,
+                        None,
+                        None,
+                        Some(&e.1),
+                    )?,
+                }
+            }
+            MemberState::MaybeOpen => {
+                let line = held_line(&m.label);
+                if d.reason.as_deref() == Some(line.as_str()) {
+                    continue;
+                }
+                // One Held post while the member has held deliveries.
+                let already = st
+                    .store
+                    .deliveries_with_status(&[DeliveryStatus::Pending])?
+                    .iter()
+                    .any(|o| o.member_id == m.id && o.reason.as_deref() == Some(line.as_str()));
+                st.store
+                    .set_delivery(d.id, DeliveryStatus::Pending, None, None, Some(&line))?;
+                if !already {
+                    st.store.insert_post(chat.id, "system", &line)?;
+                }
+            }
+            MemberState::Working(_) => {}
+            MemberState::Gone => {
+                st.store.set_delivery(
+                    d.id,
+                    DeliveryStatus::Failed,
+                    None,
+                    None,
+                    Some("the session is gone"),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Queue a background turn that resumes the member's session.
+pub(crate) fn enqueue_chat_launch(
+    st: &State,
+    chat: &ChatInfo,
+    m: &ChatMember,
+    from: &str,
+) -> Result<LaunchInfo, Fail> {
+    if sessions::find(&st.chat.roots, m.kind, &m.session_id).is_none() {
+        st.store.set_member_gone(m.id)?;
+        st.store.insert_post(
+            chat.id,
+            "system",
+            &format!("{}'s session is gone. Replace it from the page.", m.label),
+        )?;
+        return Err(fail(
+            ErrorCode::Invalid,
+            format!("{}'s session {} is gone", m.label, m.session_id),
+        ));
+    }
+    Ok(st.store.insert_launch(NewLaunch {
+        task_id: None,
+        thread_id: chat.thread_id,
+        kind: m.kind,
+        repo_id: m.repo_id,
+        mode: LaunchMode::Read,
+        hop: 0,
+        prompt: chat_prompt(chat),
+        resume_of: None,
+        workdir: Some(m.workdir.clone()),
+        worktree: None,
+        branch: None,
+        session_id: Some(m.session_id.clone()),
+        requester: from.to_string(),
+        chat_id: Some(chat.id),
+        member_id: Some(m.id),
+    })?)
+}
+
+/// The launcher queued a chat turn (with a new reason): say so in the chat.
+pub(crate) fn launch_queued(st: &State, l: &LaunchInfo, reason: &str) -> Result<(), Fail> {
+    let (Some(chat_id), Some(member_id)) = (l.chat_id, l.member_id) else {
+        return Ok(());
+    };
+    let m = st.store.member(member_id)?;
+    st.store
+        .insert_post(chat_id, "system", &format!("{} is queued: {reason}", m.label))?;
     Ok(())
 }
 
 /// A member as the page shows it.
-pub(crate) fn member_view(_st: &State, m: &ChatMember) -> Value {
+pub(crate) fn member_view(st: &State, m: &ChatMember) -> Value {
+    let (state, reason) = match member_state(st, m, Instant::now()) {
+        MemberState::Busy(_) => ("open", None),
+        MemberState::Idle(..) => ("idle", None),
+        MemberState::MaybeOpen => ("held", Some(held_line(&m.label))),
+        MemberState::Working(l) => ("working", st.store.launch(l).ok().and_then(|l| l.reason)),
+        MemberState::Closed => ("closed", None),
+        MemberState::Gone => ("gone", None),
+    };
     json!({
         "id": m.id,
         "label": m.label,
         "kind": m.kind,
         "session_id": m.session_id,
         "workdir": m.workdir,
-        "state": if m.gone { "gone" } else { "closed" },
-        "reason": Value::Null,
+        "state": state,
+        "reason": reason,
     })
 }
 
@@ -353,7 +546,7 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
         Request::ChatCreate { title, members } => {
             user_only(conn)?;
             let (chat, members) = create(st, &title, &members)?;
-            route(st)?;
+            route(st, Instant::now())?;
             let mut v = to_value(&chat)?;
             v["members"] = to_value(&members)?;
             Ok(v)
@@ -393,7 +586,7 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
             user_only(conn)?;
             let m = member_by_label(st, chat_id, &label)?;
             st.store.release_member(m.id)?;
-            route(st)?;
+            route(st, Instant::now())?;
             chat_json(st, &st.store.chat(chat_id)?)
         }
         Request::ChatReplace {
@@ -409,7 +602,7 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
             let meta = find_session(st, m.kind, &session_id)?;
             st.store
                 .replace_member_session(m.id, &session_id, &meta.cwd)?;
-            route(st)?;
+            route(st, Instant::now())?;
             chat_json(st, &st.store.chat(chat_id)?)
         }
         Request::ChatClose { chat_id } => {
@@ -482,7 +675,7 @@ fn start_group_chat(st: &State, conn: &Conn, with: &str, title: Option<String>) 
     if let Some(m) = members.iter().find(|m| m.session_id == sid) {
         st.store.set_member_told(m.id)?;
     }
-    route(st)?;
+    route(st, Instant::now())?;
     Ok(json!({ "chat": chat, "members": st.store.members(chat.id)? }))
 }
 

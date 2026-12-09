@@ -288,7 +288,7 @@ impl Store {
         Ok(self
             .launches_where(
                 "thread_id = ?1 AND session_id IS NOT NULL AND keep_until > ?2
-                 AND status NOT IN ('queued', 'running')
+                 AND chat_id IS NULL AND status NOT IN ('queued', 'running')
                  AND (task_id IS NULL OR task_id NOT IN
                       (SELECT id FROM tasks WHERE status = 'cancelled'))
                  ORDER BY id DESC LIMIT 1",

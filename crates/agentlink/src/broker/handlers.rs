@@ -393,6 +393,8 @@ fn register(
         None => None,
     };
     let task_launch = launch.as_ref().and_then(|l| l.task_id);
+    // A group-chat turn is for its chat: it takes no one else's mail.
+    let chat_launch = launch.as_ref().is_some_and(|l| l.chat_id.is_some());
     let (repo, hop, origin) = match &launch {
         Some(l) => (st.store.repo(l.repo_id)?, l.hop, Origin::Launched),
         None => {
@@ -422,7 +424,7 @@ fn register(
         Some(a) => a,
         None => {
             let a = st.store.create_agent(kind, repo.id, origin, parent_pid)?;
-            if task_launch.is_none() {
+            if task_launch.is_none() && !chat_launch {
                 st.store.rebind_from_offline(&a, repo.id)?;
             }
             a
@@ -438,6 +440,13 @@ fn register(
     );
     if let Some(l) = &launch {
         st.store.set_launch_agent(l.id, &agent.id)?;
+        // It continues a known session: say which, so it can post to its chats.
+        if let Some(sid) = &l.session_id {
+            if let Some(live) = st.registry.get_mut(&agent.id) {
+                live.session_id = Some(sid.clone());
+            }
+            st.store.set_agent_session(&agent.id, sid)?;
+        }
         if let Some(t) = l.task_id {
             let task = st.store.task(t)?;
             if task.status == crate::model::TaskStatus::Open && task.assignee.is_none() {
@@ -448,7 +457,7 @@ fn register(
         }
     }
     // A task launch takes only its task's mail; others take what is waiting.
-    if task_launch.is_none() {
+    if task_launch.is_none() && !chat_launch {
         st.store.bind_unassigned(&agent, repo.id)?;
     }
     conn.agent = Some(Me {
@@ -510,7 +519,7 @@ fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
     let paused = st.store.get_flag("paused")?;
     let agent = h
         .session_id
-        .and_then(|s| st.registry.by_session(s))
+        .and_then(|s| st.registry.by_session(s, h.ancestors))
         .or_else(|| st.registry.by_ancestors(h.ancestors, h.tool))
         .or_else(|| {
             let kind = h.tool?;
@@ -554,6 +563,8 @@ fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
             }
             block = chat_guard(st, sid)?;
         }
+        // Deliveries waiting for this window are now its to see.
+        super::chat::route(st, Instant::now())?;
     }
     let stop_pushes = |st: &State| st.registry.get(&agent).map_or(0, |l| l.stop_pushes);
     let may_push = h.event != HookEvent::Stop || stop_pushes(st) < MAX_STOP_PUSHES;
@@ -628,6 +639,7 @@ fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
             HookEvent::PromptSubmit => {}
         }
     }
+    super::chat::route(st, Instant::now())?;
     Ok(json!({ "agent_id": agent, "mail": mail, "paused": paused, "notes": notes, "block": block }))
 }
 
