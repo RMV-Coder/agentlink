@@ -1,0 +1,175 @@
+//! SQLite-backed store: known repos, agents, threads, messages, tasks, flags.
+//!
+//! One connection, used behind the broker's mutex. Times are unix millis.
+
+mod agents;
+mod messages;
+mod repos;
+mod tasks;
+
+use std::path::Path;
+
+use rusqlite::Connection;
+
+pub use messages::NewMessage;
+pub use repos::canonical as canonical_path;
+pub use tasks::{NewTask, TaskRole};
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("not found")]
+    NotFound,
+    #[error("message body exceeds 64 KiB")]
+    BodyTooLarge,
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+pub struct Store {
+    conn: Connection,
+}
+
+const MIGRATIONS: &[&str] = &[r"
+CREATE TABLE repos (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL UNIQUE,
+    network INTEGER NOT NULL DEFAULT 0,
+    removed INTEGER NOT NULL DEFAULT 0,
+    added_at INTEGER NOT NULL
+);
+CREATE TABLE agents (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    repo_id INTEGER NOT NULL REFERENCES repos(id),
+    seq INTEGER NOT NULL,
+    origin TEXT NOT NULL,
+    parent_pid INTEGER NOT NULL,
+    online INTEGER NOT NULL DEFAULT 1,
+    registered_at INTEGER NOT NULL,
+    last_seen INTEGER NOT NULL
+);
+CREATE TABLE threads (
+    id INTEGER PRIMARY KEY,
+    subject TEXT,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY,
+    thread_id INTEGER NOT NULL REFERENCES threads(id),
+    from_agent TEXT NOT NULL,
+    to_agent TEXT,
+    to_kind TEXT NOT NULL,
+    to_repo_id INTEGER NOT NULL,
+    msg_type TEXT NOT NULL,
+    subject TEXT,
+    body TEXT NOT NULL,
+    refs TEXT NOT NULL,
+    task_id INTEGER,
+    hop INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    pushed INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX messages_to ON messages(to_agent, state);
+CREATE INDEX messages_unbound ON messages(to_kind, to_repo_id) WHERE to_agent IS NULL;
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY,
+    thread_id INTEGER NOT NULL REFERENCES threads(id),
+    kind TEXT NOT NULL,
+    requester TEXT NOT NULL,
+    assignee TEXT,
+    to_target TEXT NOT NULL,
+    to_kind TEXT NOT NULL,
+    to_repo_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    write INTEGER NOT NULL,
+    pr TEXT,
+    branch TEXT,
+    base_branch TEXT,
+    focus TEXT,
+    status TEXT NOT NULL,
+    result TEXT,
+    hop INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"];
+
+impl Store {
+    /// Open (creating if needed) the database at `path`, in WAL mode, migrated.
+    pub fn open(path: &Path) -> Result<Store> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Store> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Store> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        for (i, sql) in MIGRATIONS
+            .iter()
+            .enumerate()
+            .skip(usize::try_from(version).unwrap_or(0))
+        {
+            conn.execute_batch(sql)?;
+            conn.pragma_update(
+                None,
+                "user_version",
+                i64::try_from(i + 1).unwrap_or(i64::MAX),
+            )?;
+        }
+        Ok(Store { conn })
+    }
+
+    pub fn get_flag(&self, name: &str) -> Result<bool> {
+        let v: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .map(Some)
+            .or_else(none_if_missing)?;
+        Ok(v.as_deref() == Some("1"))
+    }
+
+    pub fn set_flag(&self, name: &str, value: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings(name, value) VALUES(?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+            (name, if value { "1" } else { "0" }),
+        )?;
+        Ok(())
+    }
+}
+
+fn none_if_missing<T>(e: rusqlite::Error) -> rusqlite::Result<Option<T>> {
+    match e {
+        rusqlite::Error::QueryReturnedNoRows => Ok(None),
+        e => Err(e),
+    }
+}
+
+fn not_found(e: rusqlite::Error) -> StoreError {
+    match e {
+        rusqlite::Error::QueryReturnedNoRows => StoreError::NotFound,
+        e => StoreError::Sqlite(e),
+    }
+}
