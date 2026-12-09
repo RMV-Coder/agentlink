@@ -17,8 +17,8 @@ use crate::launch::workspace::remove_worktree;
 use crate::launch::workspace::{Prepared, prepare};
 use crate::launch::{Admit, admit, codex_session_id, resume_prompt, task_prompt, wake_prompt};
 use crate::model::{
-    AgentKind, LaunchInfo, LaunchMode, LaunchStatus, MsgType, RepoInfo, TaskInfo, TaskKind, TaskStatus,
-    now_ms,
+    AgentKind, LaunchInfo, LaunchMode, LaunchStatus, MsgType, RepoInfo, TaskInfo, TaskKind,
+    TaskStatus, now_ms,
 };
 use crate::runner::CommandRunner;
 use crate::store::{NewLaunch, NewMessage};
@@ -250,8 +250,12 @@ fn ensure_chat_worktree(shared: &Shared, l: &LaunchInfo, repo: &RepoInfo) -> any
     if shared.lock().store.chat(chat_id)?.worktree.is_some() {
         return Ok(());
     }
-    let (wt, branch, base) =
-        crate::launch::workspace::prepare_chat(chat_id, repo, &shared.home, shared.rt.git.as_ref())?;
+    let (wt, branch, base) = crate::launch::workspace::prepare_chat(
+        chat_id,
+        repo,
+        &shared.home,
+        shared.rt.git.as_ref(),
+    )?;
     shared
         .lock()
         .store
@@ -491,7 +495,12 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
         Err(e) => return fail_launch(shared, l, &format!("looking up the launch: {e}"), None),
     };
     if let Err(e) = ensure_chat_worktree(shared, l, &repo) {
-        return fail_launch(shared, l, &format!("preparing the chat's worktree: {e:#}"), None);
+        return fail_launch(
+            shared,
+            l,
+            &format!("preparing the chat's worktree: {e:#}"),
+            None,
+        );
     }
     let launch_dir = shared.home.launch_dir(l.id);
     if let Err(e) = std::fs::create_dir_all(&launch_dir) {

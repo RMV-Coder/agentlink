@@ -121,14 +121,59 @@ impl Session {
         }
     }
 
+    /// `post_to_chat`: post, then (unless `wait` is false) wait for an answer
+    /// from the named members who will answer later, up to 3 minutes.
+    fn post_to_chat(&mut self, a: Value) -> Result<String> {
+        let x: tools::PostArgs = tools::args(a).map_err(anyhow::Error::msg)?;
+        let reply = self.call(&Request::ChatPost {
+            chat_id: x.chat,
+            body: x.body,
+        })?;
+        let waiting_for: Vec<String> = reply["named"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|n| !matches!(n["state"].as_str(), Some("open" | "capped" | "gone")))
+            .filter_map(|n| n["label"].as_str().map(String::from))
+            .collect();
+        if !x.wait || waiting_for.is_empty() {
+            return Ok(tools::render_post(&reply, None, false));
+        }
+        let after = reply["post"]["id"].as_i64().unwrap_or_default();
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(tools::CHAT_WAIT_MS);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(tools::render_post(&reply, None, true));
+            }
+            let answer = self.call(&Request::WaitChat {
+                chat_id: x.chat,
+                after_id: after,
+                from_labels: waiting_for.clone(),
+                timeout_ms: u64::try_from(left.as_millis())
+                    .unwrap_or(u64::MAX)
+                    .min(50_000),
+            })?;
+            if !answer.is_null() {
+                return Ok(tools::render_post(&reply, Some(&answer), true));
+            }
+        }
+    }
+
     fn tool_call(&mut self, params: &Value) -> Value {
         let name = params["name"].as_str().unwrap_or_default();
-        let outcome = tools::to_request(name, params["arguments"].clone())
-            .map_err(anyhow::Error::msg)
-            .and_then(|req| self.call(&req));
+        let outcome = if name == "post_to_chat" {
+            self.post_to_chat(params["arguments"].clone())
+        } else {
+            tools::to_request(name, params["arguments"].clone())
+                .map_err(anyhow::Error::msg)
+                .and_then(|req| self.call(&req))
+                .map(|data| tools::render(name, &data))
+        };
         match outcome {
-            Ok(data) => {
-                json!({ "content": [{ "type": "text", "text": tools::render(name, &data) }], "isError": false })
+            Ok(text) => {
+                json!({ "content": [{ "type": "text", "text": text }], "isError": false })
             }
             Err(e) => {
                 json!({ "content": [{ "type": "text", "text": format!("{e:#}") }], "isError": true })

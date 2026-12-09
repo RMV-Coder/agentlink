@@ -10,9 +10,9 @@ use agentlink::broker::BrokerOpts;
 use agentlink::client::Client;
 use agentlink::config::LaunchLimits;
 use agentlink::hooks::HookEvent;
+use agentlink::model::LaunchStatus;
 use agentlink::model::{AgentKind, DeliveryStatus};
 use agentlink::runner::FakeRunner;
-use agentlink::model::LaunchStatus;
 use agentlink::store::Store;
 use agentlink::wire::Request;
 use common::fake::*;
@@ -44,7 +44,11 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
         .args(args)
         .output()
         .unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -58,7 +62,10 @@ fn git_init(repo: &std::path::Path) {
 
 fn set_edit(e: &Env, chat: i64, on: bool) {
     user(e)
-        .call(&Request::ChatSetEdit { chat_id: chat, may_edit: on })
+        .call(&Request::ChatSetEdit {
+            chat_id: chat,
+            may_edit: on,
+        })
         .unwrap();
 }
 
@@ -89,8 +96,11 @@ fn eventually(what: &str, mut f: impl FnMut() -> bool) {
 }
 
 fn post(c: &mut Client, chat: i64, body: &str) -> Value {
-    c.call(&Request::ChatPost { chat_id: chat, body: body.into() })
-        .unwrap()
+    c.call(&Request::ChatPost {
+        chat_id: chat,
+        body: body.into(),
+    })
+    .unwrap()
 }
 
 fn system_posts(e: &Env, chat: i64) -> Vec<String> {
@@ -106,8 +116,14 @@ fn system_posts(e: &Env, chat: i64) -> Vec<String> {
 /// The launched agent answers in the (only) chat it is in.
 fn answer(text: &'static str) -> Script {
     Arc::new(move |c, _| {
-        let chats = c.call(&Request::ChatList { include_closed: false }).unwrap();
-        let id = chats[0]["id"].as_i64().expect("the launched agent sees its chat");
+        let chats = c
+            .call(&Request::ChatList {
+                include_closed: false,
+            })
+            .unwrap();
+        let id = chats[0]["id"]
+            .as_i64()
+            .expect("the launched agent sees its chat");
         post(c, id, text);
         0
     })
@@ -116,7 +132,11 @@ fn answer(text: &'static str) -> Script {
 fn hang_then_answer() -> Script {
     Arc::new(|c, ctl| {
         ctl.hang();
-        let chats = c.call(&Request::ChatList { include_closed: false }).unwrap();
+        let chats = c
+            .call(&Request::ChatList {
+                include_closed: false,
+            })
+            .unwrap();
         let id = chats[0]["id"].as_i64().unwrap();
         post(c, id, "late answer");
         0
@@ -147,7 +167,10 @@ fn closed_member_is_resumed_with_its_session_id() {
     let i = claude.args.iter().position(|a| a == "--resume").unwrap();
     assert_eq!(claude.args[i + 1], CLAUDE_SID);
     let prompt = codex.args.last().unwrap();
-    assert!(prompt.starts_with(&format!("You were named in group chat {id}.")), "{prompt}");
+    assert!(
+        prompt.starts_with(&format!("You were named in group chat {id}.")),
+        "{prompt}"
+    );
     assert_eq!(codex.cwd, e.repo);
     sp.release_all();
 }
@@ -166,7 +189,12 @@ fn launched_member_can_post_and_answers_delivery() {
             .any(|p| p.body == "here is my answer" && p.refs["label"] == "codex")
     });
     let s = store(&e);
-    assert_eq!(s.deliveries_with_status(&[DeliveryStatus::Answered]).unwrap().len(), 1);
+    assert_eq!(
+        s.deliveries_with_status(&[DeliveryStatus::Answered])
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -175,14 +203,30 @@ fn busy_member_gets_hook_delivery_not_launch() {
     let (e, roots, _d) = env(&sp);
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
     let (_codex, _) = register(&e, AgentKind::Codex, 4242);
-    set_session(&e, 4242, AgentKind::Codex, CODEX_SID, HookEvent::PromptSubmit);
+    set_session(
+        &e,
+        4242,
+        AgentKind::Codex,
+        CODEX_SID,
+        HookEvent::PromptSubmit,
+    );
     let v = post(&mut user(&e), id, "@codex look");
     assert_eq!(v["named"][0]["state"], "open");
     std::thread::sleep(Duration::from_millis(300));
     assert!(sp.cmds().is_empty(), "a busy open window is never resumed");
     let v = set_session(&e, 4242, AgentKind::Codex, CODEX_SID, HookEvent::Stop);
-    let notes: Vec<&str> = v["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str()).collect();
-    assert!(notes.iter().any(|n| *n == format!("group chat {id}: you named you")), "{v}");
+    let notes: Vec<&str> = v["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    assert!(
+        notes
+            .iter()
+            .any(|n| *n == format!("group chat {id}: you named you")),
+        "{v}"
+    );
 }
 
 #[test]
@@ -209,10 +253,19 @@ fn prompt_in_idle_window_takes_the_delivery() {
     let (_codex, _) = register(&e, AgentKind::Codex, 4242);
     set_session(&e, 4242, AgentKind::Codex, CODEX_SID, HookEvent::Stop);
     post(&mut user(&e), id, "@codex psst");
-    let v = set_session(&e, 4242, AgentKind::Codex, CODEX_SID, HookEvent::PromptSubmit);
+    let v = set_session(
+        &e,
+        4242,
+        AgentKind::Codex,
+        CODEX_SID,
+        HookEvent::PromptSubmit,
+    );
     assert!(v["notes"].to_string().contains("named you"), "{v}");
     std::thread::sleep(Duration::from_millis(1300));
-    assert!(sp.cmds().is_empty(), "the window took it: no background turn");
+    assert!(
+        sp.cmds().is_empty(),
+        "the window took it: no background turn"
+    );
 }
 
 #[test]
@@ -228,7 +281,10 @@ fn maybe_open_member_is_held_not_resumed() {
     assert!(sp.cmds().is_empty());
     assert_eq!(system_posts(&e, id), [HELD]);
     user(&e)
-        .call(&Request::ChatRelease { chat_id: id, label: "codex".into() })
+        .call(&Request::ChatRelease {
+            chat_id: id,
+            label: "codex".into(),
+        })
         .unwrap();
     eventually("the released member's resume", || sp.cmds().len() == 1);
     sp.release_all();
@@ -246,7 +302,11 @@ fn post_during_running_turn_starts_no_second_launch() {
     assert_eq!(v["named"][0]["state"], "working");
     sp.release(0);
     eventually("the answer", || {
-        store(&e).posts_after(id, 0, 20).unwrap().iter().any(|p| p.body == "late answer")
+        store(&e)
+            .posts_after(id, 0, 20)
+            .unwrap()
+            .iter()
+            .any(|p| p.body == "late answer")
     });
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(sp.cmds().len(), 1);
@@ -282,10 +342,23 @@ fn gone_session_posts_line_and_stops() {
     post(&mut user(&e), id, "@codex anyone?");
     std::thread::sleep(Duration::from_millis(300));
     assert!(sp.cmds().is_empty());
-    assert_eq!(system_posts(&e, id), ["codex's session is gone. Replace it from the page."]);
+    assert_eq!(
+        system_posts(&e, id),
+        ["codex's session is gone. Replace it from the page."]
+    );
     let s = store(&e);
-    assert_eq!(s.deliveries_with_status(&[DeliveryStatus::Failed]).unwrap().len(), 1);
-    assert!(s.members(id).unwrap().iter().any(|m| m.label == "codex" && m.gone));
+    assert_eq!(
+        s.deliveries_with_status(&[DeliveryStatus::Failed])
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        s.members(id)
+            .unwrap()
+            .iter()
+            .any(|m| m.label == "codex" && m.gone)
+    );
 }
 
 // ---- Task 6: background turns ----
@@ -294,7 +367,11 @@ fn gone_session_posts_line_and_stops() {
 fn write_then_answer(name: &'static str) -> Script {
     Arc::new(move |c, ctl| {
         std::fs::write(ctl.cwd.join(name), "x\ny\n").unwrap();
-        let chats = c.call(&Request::ChatList { include_closed: false }).unwrap();
+        let chats = c
+            .call(&Request::ChatList {
+                include_closed: false,
+            })
+            .unwrap();
         let id = chats[0]["id"].as_i64().unwrap();
         post(c, id, "done");
         0
@@ -302,7 +379,11 @@ fn write_then_answer(name: &'static str) -> Script {
 }
 
 fn answered(e: &Env, n: usize) -> bool {
-    store(e).deliveries_with_status(&[DeliveryStatus::Answered]).unwrap().len() >= n
+    store(e)
+        .deliveries_with_status(&[DeliveryStatus::Answered])
+        .unwrap()
+        .len()
+        >= n
 }
 
 #[test]
@@ -314,17 +395,29 @@ fn may_edit_runs_write_in_chat_worktree() {
     post(&mut user(&e), id, "@codex fix it");
     eventually("the launch", || sp.cmds().len() == 1);
     let cmd = &sp.cmds()[0];
-    assert!(same_dir(&cmd.cwd, &chat_wt(&e, id)), "{}", cmd.cwd.display());
+    assert!(
+        same_dir(&cmd.cwd, &chat_wt(&e, id)),
+        "{}",
+        cmd.cwd.display()
+    );
     let prompt = cmd.args.last().unwrap();
     assert!(prompt.contains("You are now working in"), "{prompt}");
     assert!(prompt.contains("on branch agentlink/chat-"), "{prompt}");
     let chat = store(&e).chat(id).unwrap();
-    assert_eq!(chat.branch.as_deref(), Some(format!("agentlink/chat-{id}").as_str()));
+    assert_eq!(
+        chat.branch.as_deref(),
+        Some(format!("agentlink/chat-{id}").as_str())
+    );
     assert_eq!(git(&e.repo, &["branch", "--show-current"]), "main");
     eventually("the launch to end", || {
-        !store(&e).launches_with_status(LaunchStatus::Exited).unwrap().is_empty()
+        !store(&e)
+            .launches_with_status(LaunchStatus::Exited)
+            .unwrap()
+            .is_empty()
     });
-    let l = store(&e).launches_with_status(LaunchStatus::Exited).unwrap();
+    let l = store(&e)
+        .launches_with_status(LaunchStatus::Exited)
+        .unwrap();
     assert_eq!(l[0].mode, agentlink::model::LaunchMode::Write);
 }
 
@@ -358,7 +451,10 @@ fn windows_claude_downgrades_to_read_with_line() {
     let cmds = sp.cmds();
     assert!(cmds.iter().all(|c| same_dir(&c.cwd, &e.repo)));
     let line = "Claude can't edit in the background on Windows; open its window, or turn on allow_unsandboxed_write.";
-    assert_eq!(system_posts(&e, id).iter().filter(|p| *p == line).count(), 1);
+    assert_eq!(
+        system_posts(&e, id).iter().filter(|p| *p == line).count(),
+        1
+    );
 }
 
 #[test]
@@ -376,7 +472,11 @@ fn read_turn_uses_worktree_once_it_exists() {
     let cmd = &sp.cmds()[1];
     assert!(same_dir(&cmd.cwd, &chat_wt(&e, id)));
     eventually("both launches to end", || {
-        store(&e).launches_with_status(LaunchStatus::Exited).unwrap().len() == 2
+        store(&e)
+            .launches_with_status(LaunchStatus::Exited)
+            .unwrap()
+            .len()
+            == 2
     });
     let modes: Vec<_> = store(&e)
         .launches_with_status(LaunchStatus::Exited)
@@ -394,10 +494,20 @@ fn launch_without_answer_posts_line() {
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
     post(&mut user(&e), id, "@codex say something");
     eventually("the no-answer line", || !system_posts(&e, id).is_empty());
-    assert_eq!(store(&e).deliveries_with_status(&[DeliveryStatus::Failed]).unwrap().len(), 1);
+    assert_eq!(
+        store(&e)
+            .deliveries_with_status(&[DeliveryStatus::Failed])
+            .unwrap()
+            .len(),
+        1
+    );
     let posts = system_posts(&e, id);
     assert_eq!(posts.len(), 1, "{posts:?}");
-    assert!(posts[0].starts_with("codex finished without answering (log: "), "{}", posts[0]);
+    assert!(
+        posts[0].starts_with("codex finished without answering (log: "),
+        "{}",
+        posts[0]
+    );
     assert!(posts[0].contains("log.txt"));
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(sp.cmds().len(), 1, "no retry");
@@ -416,9 +526,15 @@ fn branch_change_posts_shortstat_once() {
     post(&mut u, id, "@codex again (same file, same content)");
     eventually("the second answer", || answered(&e, 2));
     std::thread::sleep(Duration::from_millis(200));
-    let n = system_posts(&e, id).iter().filter(|p| p.contains(" changed agentlink/chat-")).count();
+    let n = system_posts(&e, id)
+        .iter()
+        .filter(|p| p.contains(" changed agentlink/chat-"))
+        .count();
     assert_eq!(n, 1, "{:?}", system_posts(&e, id));
-    assert!(!e.repo.join("new.txt").exists(), "the user's tree is untouched");
+    assert!(
+        !e.repo.join("new.txt").exists(),
+        "the user's tree is untouched"
+    );
 }
 
 #[test]
@@ -428,11 +544,17 @@ fn close_stops_running_chat_launch() {
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
     post(&mut user(&e), id, "@codex think hard");
     eventually("the running launch", || {
-        !store(&e).launches_with_status(LaunchStatus::Running).unwrap().is_empty()
+        !store(&e)
+            .launches_with_status(LaunchStatus::Running)
+            .unwrap()
+            .is_empty()
     });
     user(&e).call(&Request::ChatClose { chat_id: id }).unwrap();
     eventually("the launch killed", || {
-        !store(&e).launches_with_status(LaunchStatus::Killed).unwrap().is_empty()
+        !store(&e)
+            .launches_with_status(LaunchStatus::Killed)
+            .unwrap()
+            .is_empty()
     });
     assert!(store(&e).chat(id).unwrap().closed);
 }

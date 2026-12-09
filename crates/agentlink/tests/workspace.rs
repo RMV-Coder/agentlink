@@ -340,7 +340,10 @@ fn prepare_chat_uses_stash_snapshot() {
     assert_eq!(wt, f.home.root.join("worktrees").join("C7"));
     assert_eq!(branch, "agentlink/chat-7");
     assert_eq!(base, "abc123");
-    let want = format!("git -C {repo_s} worktree add -b agentlink/chat-7 {} abc123", wt.display());
+    let want = format!(
+        "git -C {repo_s} worktree add -b agentlink/chat-7 {} abc123",
+        wt.display()
+    );
     assert!(git.calls().contains(&want), "{:?}", git.calls());
     assert!(!git.calls().iter().any(|c| c.contains("rev-parse HEAD")));
 }
@@ -360,9 +363,17 @@ fn prepare_chat_snapshot_has_uncommitted_edits_and_leaves_user_tree() {
     let f = fixture();
     std::fs::write(f.repo.path.join("a.txt"), "edited\n").unwrap();
     let (wt, _, _) = prepare_chat(4, &f.repo, &f.home, &RealRunner).unwrap();
-    assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap().trim(), "edited");
+    assert_eq!(
+        std::fs::read_to_string(wt.join("a.txt")).unwrap().trim(),
+        "edited"
+    );
     // The user's tree still has the edit, uncommitted, and nothing stashed.
-    assert_eq!(std::fs::read_to_string(f.repo.path.join("a.txt")).unwrap().trim(), "edited");
+    assert_eq!(
+        std::fs::read_to_string(f.repo.path.join("a.txt"))
+            .unwrap()
+            .trim(),
+        "edited"
+    );
     assert_eq!(git(&f.repo.path, &["stash", "list"]), "");
     assert!(git(&f.repo.path, &["status", "--porcelain"]).contains("a.txt"));
 }
@@ -374,13 +385,19 @@ fn chat_shortstat_marks_untracked_then_diffs() {
     assert_eq!(chat_shortstat(&wt, &base, &RealRunner).unwrap(), "");
     std::fs::write(wt.join("new.txt"), "x\ny\n").unwrap();
     let stat = chat_shortstat(&wt, &base, &RealRunner).unwrap();
-    assert!(stat.starts_with("1 file changed, 2 insertions(+)"), "{stat}");
+    assert!(
+        stat.starts_with("1 file changed, 2 insertions(+)"),
+        "{stat}"
+    );
     let fake = FakeRunner::default();
     chat_shortstat(&wt, &base, &fake).unwrap();
     let calls = fake.calls();
     let w = wt.to_string_lossy();
     assert_eq!(
         calls,
-        [format!("git -C {w} add -A -N"), format!("git -C {w} diff --shortstat {base}")]
+        [
+            format!("git -C {w} add -A -N"),
+            format!("git -C {w} diff --shortstat {base}")
+        ]
     );
 }

@@ -92,7 +92,11 @@ impl Store {
             .map_err(not_found)
     }
 
-    pub(super) fn messages_where(&self, sql_where: &str, p: impl rusqlite::Params) -> Result<Vec<Message>> {
+    pub(super) fn messages_where(
+        &self,
+        sql_where: &str,
+        p: impl rusqlite::Params,
+    ) -> Result<Vec<Message>> {
         let mut st = self
             .conn
             .prepare(&format!("SELECT {COLS} FROM messages WHERE {sql_where}"))?;

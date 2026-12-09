@@ -245,7 +245,10 @@ pub fn prepare_chat(
             .to_string();
     }
     if base.is_empty() {
-        bail!("{} has no commit to start the chat's branch from", repo.path.display());
+        bail!(
+            "{} has no commit to start the chat's branch from",
+            repo.path.display()
+        );
     }
     if let Some(parent) = wt.parent() {
         std::fs::create_dir_all(parent)?;
@@ -253,7 +256,14 @@ pub fn prepare_chat(
     git(
         git_runner,
         &repo.path,
-        &["worktree", "add", "-b", &branch, &wt.to_string_lossy(), &base],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &branch,
+            &wt.to_string_lossy(),
+            &base,
+        ],
     )?;
     Ok((wt, branch, base))
 }

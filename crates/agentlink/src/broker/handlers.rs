@@ -527,7 +527,9 @@ fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
             st.registry.sole(kind, repo.id)
         });
     let Some(agent) = agent else {
-        return Ok(json!({ "agent_id": null, "mail": [], "paused": paused, "notes": [], "block": null }));
+        return Ok(
+            json!({ "agent_id": null, "mail": [], "paused": paused, "notes": [], "block": null }),
+        );
     };
     if let Some(sid) = h.session_id {
         let known = st.registry.get(&agent).and_then(|l| l.session_id.clone());
@@ -647,9 +649,8 @@ fn hook_poll(st: &mut State, h: &HookCall<'_>) -> Reply {
 /// running turn blocks it; a queued one gives way (the session is in use).
 fn chat_guard(st: &State, sid: &str) -> Result<Option<String>, Fail> {
     use crate::model::LaunchStatus;
-    let mine = |l: &crate::model::LaunchInfo| {
-        l.chat_id.is_some() && l.session_id.as_deref() == Some(sid)
-    };
+    let mine =
+        |l: &crate::model::LaunchInfo| l.chat_id.is_some() && l.session_id.as_deref() == Some(sid);
     if st
         .store
         .launches_with_status(LaunchStatus::Running)?

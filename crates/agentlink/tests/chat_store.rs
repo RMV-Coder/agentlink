@@ -35,7 +35,12 @@ fn labels_are_kind_then_folder_when_kinds_repeat() {
         [a.label, b.label, d.label, e.label],
         ["claude", "codex", "claude-api", "claude-api-2"]
     );
-    let labels: Vec<String> = s.members(c.id).unwrap().into_iter().map(|m| m.label).collect();
+    let labels: Vec<String> = s
+        .members(c.id)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.label)
+        .collect();
     assert_eq!(labels.len(), 4);
 }
 

@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use agentlink::client::Client;
 use agentlink::hooks::{HookEvent, render};
-use agentlink::model::{AgentKind, DeliveryStatus, LaunchMode, LaunchStatus, MessageSummary, MsgType};
+use agentlink::model::{
+    AgentKind, DeliveryStatus, LaunchMode, LaunchStatus, MessageSummary, MsgType,
+};
 use agentlink::store::{NewLaunch, Store};
 use agentlink::wire::Request;
 use common::*;
@@ -373,7 +375,8 @@ fn stop_hook_active_pushes_nothing() {
 // ---- M3: session ids, turns, chat notes ----
 
 const SID: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-const GUARD: &str = "agentlink: a group-chat turn is running in this conversation; try again in a moment.";
+const GUARD: &str =
+    "agentlink: a group-chat turn is running in this conversation; try again in a moment.";
 
 fn store(e: &Env) -> Store {
     Store::open(&e.home.db_path()).unwrap()
@@ -437,7 +440,14 @@ fn session_id_is_recorded_on_agent() {
     let e = env();
     let (mut codex, _) = register(&e, AgentKind::Codex, 4242);
     let mut hook = Client::connect(&e.home).unwrap();
-    poll_as(&mut hook, &[4242], HookEvent::SessionStart, &e, AgentKind::Codex, Some(SID));
+    poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::SessionStart,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     let me = codex.call(&Request::Whoami).unwrap();
     assert_eq!(me["session_id"], SID);
 }
@@ -448,9 +458,23 @@ fn prompt_then_quiet_stop_makes_session_idle() {
     let (_codex, xid) = register(&e, AgentKind::Codex, 4242);
     let mut hook = Client::connect(&e.home).unwrap();
     assert_eq!(turn_of(&e, &xid), "unknown");
-    poll_as(&mut hook, &[4242], HookEvent::PromptSubmit, &e, AgentKind::Codex, Some(SID));
+    poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     assert_eq!(turn_of(&e, &xid), "busy");
-    poll_as(&mut hook, &[4242], HookEvent::Stop, &e, AgentKind::Codex, Some(SID));
+    poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::Stop,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     assert_eq!(turn_of(&e, &xid), "idle");
 }
 
@@ -465,13 +489,34 @@ fn codex_continuation_prompt_does_not_reset_cap() {
     }
     let mut hook = Client::connect(&e.home).unwrap();
     send(&mut claude, "codex", "hi");
-    let v = poll_as(&mut hook, &[4242], HookEvent::Stop, &e, AgentKind::Codex, Some(SID));
+    let v = poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::Stop,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     assert_eq!(mail_len(&v), 1);
     // Codex feeds the Stop reason back as a prompt: not the user.
-    poll_as(&mut hook, &[4242], HookEvent::PromptSubmit, &e, AgentKind::Codex, Some(SID));
+    poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     assert_eq!(s.chat(chat).unwrap().ai_deliveries, 3);
     // The next prompt is the user's.
-    poll_as(&mut hook, &[4242], HookEvent::PromptSubmit, &e, AgentKind::Codex, Some(SID));
+    poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     assert_eq!(s.chat(chat).unwrap().ai_deliveries, 0);
 }
 
@@ -484,7 +529,14 @@ fn claude_prompt_resets_cap() {
         s.bump_ai_deliveries(chat).unwrap();
     }
     let mut hook = Client::connect(&e.home).unwrap();
-    poll_as(&mut hook, &[100], HookEvent::PromptSubmit, &e, AgentKind::Claude, Some(SID));
+    poll_as(
+        &mut hook,
+        &[100],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Claude,
+        Some(SID),
+    );
     assert_eq!(s.chat(chat).unwrap().ai_deliveries, 0);
 }
 
@@ -495,12 +547,34 @@ fn prompt_is_blocked_while_chat_launch_runs() {
     let (s, chat, member) = chat_with(&e, AgentKind::Claude);
     let repo = s.ensure_repo(&e.repo).unwrap();
     let l = chat_launch(&s, chat, member, repo.id);
-    s.set_launch_running(l, &e.repo, None, None, 1, &e.repo.join("log.txt"), Some(SID))
-        .unwrap();
+    s.set_launch_running(
+        l,
+        &e.repo,
+        None,
+        None,
+        1,
+        &e.repo.join("log.txt"),
+        Some(SID),
+    )
+    .unwrap();
     let mut hook = Client::connect(&e.home).unwrap();
-    let v = poll_as(&mut hook, &[100], HookEvent::PromptSubmit, &e, AgentKind::Claude, Some(SID));
+    let v = poll_as(
+        &mut hook,
+        &[100],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Claude,
+        Some(SID),
+    );
     assert_eq!(v["block"], GUARD);
-    let out = render(HookEvent::PromptSubmit, Some(AgentKind::Claude), &[], &[], Some(GUARD)).unwrap();
+    let out = render(
+        HookEvent::PromptSubmit,
+        Some(AgentKind::Claude),
+        &[],
+        &[],
+        Some(GUARD),
+    )
+    .unwrap();
     let r: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(r, json!({"decision": "block", "reason": GUARD}));
 }
@@ -516,9 +590,17 @@ fn queued_chat_launch_yields_to_the_users_prompt() {
     let d = s
         .insert_delivery(chat, post.id, member, false, DeliveryStatus::Pending)
         .unwrap();
-    s.set_delivery(d.id, DeliveryStatus::Launched, None, Some(l), None).unwrap();
+    s.set_delivery(d.id, DeliveryStatus::Launched, None, Some(l), None)
+        .unwrap();
     let mut hook = Client::connect(&e.home).unwrap();
-    let v = poll_as(&mut hook, &[100], HookEvent::PromptSubmit, &e, AgentKind::Claude, Some(SID));
+    let v = poll_as(
+        &mut hook,
+        &[100],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Claude,
+        Some(SID),
+    );
     assert!(v["block"].is_null(), "{v}");
     assert_eq!(s.launch(l).unwrap().status, LaunchStatus::Killed);
     assert_ne!(s.delivery(d.id).unwrap().status, DeliveryStatus::Launched);
@@ -526,7 +608,14 @@ fn queued_chat_launch_yields_to_the_users_prompt() {
 
 #[test]
 fn render_block_for_codex_is_context() {
-    let out = render(HookEvent::PromptSubmit, Some(AgentKind::Codex), &[], &[], Some(GUARD)).unwrap();
+    let out = render(
+        HookEvent::PromptSubmit,
+        Some(AgentKind::Codex),
+        &[],
+        &[],
+        Some(GUARD),
+    )
+    .unwrap();
     let v: Value = serde_json::from_str(&out).unwrap();
     assert!(v.get("decision").is_none());
     assert_eq!(v["hookSpecificOutput"]["additionalContext"], GUARD);
@@ -538,12 +627,29 @@ fn joined_notice_once() {
     let (_claude, _) = register(&e, AgentKind::Claude, 100);
     let (_s, chat, _) = chat_with(&e, AgentKind::Claude);
     let mut hook = Client::connect(&e.home).unwrap();
-    let v = poll_as(&mut hook, &[100], HookEvent::PromptSubmit, &e, AgentKind::Claude, Some(SID));
+    let v = poll_as(
+        &mut hook,
+        &[100],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Claude,
+        Some(SID),
+    );
     let n = notes(&v);
     assert_eq!(n.len(), 1, "{n:?}");
-    assert!(n[0].starts_with(&format!("agentlink: you are in group chat {chat} with ")), "{n:?}");
+    assert!(
+        n[0].starts_with(&format!("agentlink: you are in group chat {chat} with ")),
+        "{n:?}"
+    );
     assert!(n[0].contains("(@claude)"), "{n:?}");
-    let v = poll_as(&mut hook, &[100], HookEvent::PromptSubmit, &e, AgentKind::Claude, Some(SID));
+    let v = poll_as(
+        &mut hook,
+        &[100],
+        HookEvent::PromptSubmit,
+        &e,
+        AgentKind::Claude,
+        Some(SID),
+    );
     assert!(notes(&v).is_empty());
 }
 
@@ -557,13 +663,35 @@ fn assigned_delivery_is_pushed_on_stop_once() {
     let d = s
         .insert_delivery(chat, post.id, member, false, DeliveryStatus::Pending)
         .unwrap();
-    s.set_delivery(d.id, DeliveryStatus::Assigned, Some(&xid), None, None).unwrap();
+    s.set_delivery(d.id, DeliveryStatus::Assigned, Some(&xid), None, None)
+        .unwrap();
     let mut hook = Client::connect(&e.home).unwrap();
-    let v = poll_as(&mut hook, &[4242], HookEvent::Stop, &e, AgentKind::Codex, Some(SID));
+    let v = poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::Stop,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     assert_eq!(notes(&v), [format!("group chat {chat}: you named you")]);
-    let out = render(HookEvent::Stop, Some(AgentKind::Codex), &[], &notes(&v), None).unwrap();
+    let out = render(
+        HookEvent::Stop,
+        Some(AgentKind::Codex),
+        &[],
+        &notes(&v),
+        None,
+    )
+    .unwrap();
     let r: Value = serde_json::from_str(&out).unwrap();
     assert!(r["reason"].as_str().unwrap().contains("named you"));
-    let v = poll_as(&mut hook, &[4242], HookEvent::Stop, &e, AgentKind::Codex, Some(SID));
+    let v = poll_as(
+        &mut hook,
+        &[4242],
+        HookEvent::Stop,
+        &e,
+        AgentKind::Codex,
+        Some(SID),
+    );
     assert!(notes(&v).is_empty());
 }

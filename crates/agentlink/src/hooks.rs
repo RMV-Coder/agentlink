@@ -77,8 +77,10 @@ pub fn render(
         HookEvent::Stop => {
             let mut reason = String::new();
             if n > 0 {
-                reason.push_str(&format!("agentlink: {n} new message(s) from peer agents:
-"));
+                reason.push_str(&format!(
+                    "agentlink: {n} new message(s) from peer agents:
+"
+                ));
                 for m in mail {
                     reason.push_str(&format!(
                         "- [M{}] {} from {}{}
@@ -93,11 +95,15 @@ pub fn render(
                 }
             }
             if !notes.is_empty() {
-                reason.push_str("agentlink group chat:
-");
+                reason.push_str(
+                    "agentlink group chat:
+",
+                );
                 for note in notes {
-                    reason.push_str(&format!("- {note}
-"));
+                    reason.push_str(&format!(
+                        "- {note}
+"
+                    ));
                 }
             }
             reason.push_str(if n > 0 {
@@ -114,8 +120,10 @@ pub fn render(
                     "agentlink: you have {n} unread message(s) from peer agents (check_inbox)."
                 ));
             }
-            lines.join("
-")
+            lines.join(
+                "
+",
+            )
         }
     };
     Some(context(event, v))

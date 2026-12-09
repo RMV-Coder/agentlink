@@ -259,10 +259,7 @@ impl Store {
              ORDER BY id LIMIT ?3"
         ))?;
         let rows = st
-            .query_map(
-                (chat.thread_id, after_id, i64::from(limit)),
-                row_message,
-            )?
+            .query_map((chat.thread_id, after_id, i64::from(limit)), row_message)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -278,7 +275,14 @@ impl Store {
         self.conn.execute(
             "INSERT INTO chat_deliveries(chat_id, post_id, member_id, by_ai, status, created_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![chat_id, post_id, member_id, by_ai, status.as_str(), now_ms()],
+            params![
+                chat_id,
+                post_id,
+                member_id,
+                by_ai,
+                status.as_str(),
+                now_ms()
+            ],
         )?;
         self.delivery(self.conn.last_insert_rowid())
     }
@@ -406,8 +410,10 @@ impl Store {
     }
 
     pub fn set_last_stat(&self, chat_id: i64, stat: &str) -> Result<()> {
-        self.conn
-            .execute("UPDATE chats SET last_stat = ?2 WHERE id = ?1", (chat_id, stat))?;
+        self.conn.execute(
+            "UPDATE chats SET last_stat = ?2 WHERE id = ?1",
+            (chat_id, stat),
+        )?;
         Ok(())
     }
 
@@ -464,14 +470,18 @@ impl Store {
     }
 
     pub fn set_member_gone(&self, member_id: i64) -> Result<()> {
-        self.conn
-            .execute("UPDATE chat_members SET gone = 1 WHERE id = ?1", [member_id])?;
+        self.conn.execute(
+            "UPDATE chat_members SET gone = 1 WHERE id = ?1",
+            [member_id],
+        )?;
         Ok(())
     }
 
     pub fn set_member_told(&self, member_id: i64) -> Result<()> {
-        self.conn
-            .execute("UPDATE chat_members SET told = 1 WHERE id = ?1", [member_id])?;
+        self.conn.execute(
+            "UPDATE chat_members SET told = 1 WHERE id = ?1",
+            [member_id],
+        )?;
         Ok(())
     }
 

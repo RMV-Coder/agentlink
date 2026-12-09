@@ -31,12 +31,20 @@ fn claude_lines(id: &str, cwd: &str, prompt: &str, title: Option<&str>) -> Vec<S
         .to_string(),
     ];
     if let Some(t) = title {
-        v.push(serde_json::json!({"type":"custom-title","customTitle":t,"sessionId":id}).to_string());
+        v.push(
+            serde_json::json!({"type":"custom-title","customTitle":t,"sessionId":id}).to_string(),
+        );
     }
     v
 }
 
-fn codex_lines(id: &str, cwd: &str, origin: &str, prompt: &str, parent: Option<&str>) -> Vec<String> {
+fn codex_lines(
+    id: &str,
+    cwd: &str,
+    origin: &str,
+    prompt: &str,
+    parent: Option<&str>,
+) -> Vec<String> {
     vec![
         serde_json::json!({"type":"session_meta","payload":{"id":id,"session_id":id,
             "cwd":cwd,"originator":origin,"parent_thread_id":parent}})
@@ -56,12 +64,18 @@ fn tree() -> (tempfile::TempDir, SessionRoots) {
         codex: t.path().join("codex"),
     };
     write(
-        &roots.claude.join("projects/C--web").join(format!("{C1}.jsonl")),
+        &roots
+            .claude
+            .join("projects/C--web")
+            .join(format!("{C1}.jsonl")),
         &claude_lines(C1, "C:\\web", "Refactor the session module please", None),
         300,
     );
     write(
-        &roots.claude.join("projects/C--api").join(format!("{C2}.jsonl")),
+        &roots
+            .claude
+            .join("projects/C--api")
+            .join(format!("{C2}.jsonl")),
         &claude_lines(C2, "C:\\api", "first", Some("Named by user")),
         100,
     );
@@ -98,7 +112,10 @@ fn claude_title_is_custom_title_else_first_user_text_trimmed_to_80() {
     let long = "word ".repeat(40);
     let id = "22222222-2222-4333-8444-555555555555";
     write(
-        &roots.claude.join("projects/C--x").join(format!("{id}.jsonl")),
+        &roots
+            .claude
+            .join("projects/C--x")
+            .join(format!("{id}.jsonl")),
         &claude_lines(id, "C:\\x", &long, None),
         0,
     );
@@ -118,7 +135,9 @@ fn codex_reads_meta_line_and_first_user_message() {
 fn find_by_id_for_each_kind() {
     let (_t, roots) = tree();
     assert_eq!(
-        sessions::find(&roots, AgentKind::Claude, C1).unwrap().session_id,
+        sessions::find(&roots, AgentKind::Claude, C1)
+            .unwrap()
+            .session_id,
         C1
     );
     assert!(sessions::find(&roots, AgentKind::Codex, C1).is_none());

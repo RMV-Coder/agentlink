@@ -129,7 +129,10 @@ fn codex_meta(p: &Path) -> Option<SessionMeta> {
         return None;
     }
     let pl = &meta["payload"];
-    if pl["parent_thread_id"].as_str().is_some_and(|s| !s.is_empty()) {
+    if pl["parent_thread_id"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
         return None;
     }
     let id = pl["id"].as_str().filter(|s| is_session_id(s))?;

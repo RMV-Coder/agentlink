@@ -10,15 +10,15 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::handlers::{Conn, Fail, Reply, fail, me, to_value};
-use super::{Shared, State};
 use super::registry::Turn;
-use crate::model::{
-    AgentKind, ChatInfo, ChatMember, DeliveryStatus, LaunchInfo, LaunchMode, LaunchStatus,
-    Message, RepoInfo, now_ms,
-};
-use crate::store::NewLaunch;
+use super::{Shared, State};
 use crate::launch::workspace;
+use crate::model::{
+    AgentKind, ChatInfo, ChatMember, DeliveryStatus, LaunchInfo, LaunchMode, LaunchStatus, Message,
+    RepoInfo, now_ms,
+};
 use crate::sessions::{self, SessionRoots};
+use crate::store::NewLaunch;
 use crate::wire::{ErrorCode, MAX_WAIT_MS, MemberSpec, Request};
 
 /// AI-to-AI deliveries allowed per turn of the user's.
@@ -99,7 +99,12 @@ fn member_by_label(st: &State, chat_id: i64, label: &str) -> Result<ChatMember, 
         .members(chat_id)?
         .into_iter()
         .find(|m| m.label.eq_ignore_ascii_case(label))
-        .ok_or_else(|| fail(ErrorCode::NotFound, format!("no member @{label} in chat {chat_id}")))
+        .ok_or_else(|| {
+            fail(
+                ErrorCode::NotFound,
+                format!("no member @{label} in chat {chat_id}"),
+            )
+        })
 }
 
 /// Whether agent `agent_id`'s session is a member of the chat on `thread_id`.
@@ -120,7 +125,12 @@ fn repo_of(st: &State, cwd: &Path) -> Result<RepoInfo, Fail> {
     }
     st.store
         .ensure_repo(&crate::paths::repo_root_of(cwd))
-        .map_err(|e| fail(ErrorCode::Invalid, format!("session folder {}: {e}", cwd.display())))
+        .map_err(|e| {
+            fail(
+                ErrorCode::Invalid,
+                format!("session folder {}: {e}", cwd.display()),
+            )
+        })
 }
 
 fn find_session(st: &State, kind: AgentKind, sid: &str) -> Result<sessions::SessionMeta, Fail> {
@@ -136,14 +146,23 @@ pub(crate) fn create(
 ) -> Result<(ChatInfo, Vec<ChatMember>), Fail> {
     let title = title.trim();
     if title.is_empty() || title.chars().count() > TITLE_MAX {
-        return Err(fail(ErrorCode::Invalid, format!("a chat title is 1 to {TITLE_MAX} characters")));
+        return Err(fail(
+            ErrorCode::Invalid,
+            format!("a chat title is 1 to {TITLE_MAX} characters"),
+        ));
     }
     if members.is_empty() {
-        return Err(fail(ErrorCode::Invalid, "a chat needs at least one session"));
+        return Err(fail(
+            ErrorCode::Invalid,
+            "a chat needs at least one session",
+        ));
     }
     for (i, m) in members.iter().enumerate() {
         if members[..i].iter().any(|o| o.session_id == m.session_id) {
-            return Err(fail(ErrorCode::Invalid, "a session can join a chat only once"));
+            return Err(fail(
+                ErrorCode::Invalid,
+                "a session can join a chat only once",
+            ));
         }
     }
     let metas = members
@@ -175,7 +194,10 @@ pub(crate) fn post(
 ) -> Result<(Message, Vec<Value>), Fail> {
     let chat = st.store.chat(chat_id)?;
     if chat.closed {
-        return Err(fail(ErrorCode::Invalid, format!("chat {chat_id} is closed")));
+        return Err(fail(
+            ErrorCode::Invalid,
+            format!("chat {chat_id} is closed"),
+        ));
     }
     let members = st.store.members(chat_id)?;
     let sender_member = match from {
@@ -192,7 +214,10 @@ pub(crate) fn post(
                     .find(|m| m.session_id == sid)
                     .cloned()
                     .ok_or_else(|| {
-                        fail(ErrorCode::Forbidden, format!("you are not in group chat {chat_id}"))
+                        fail(
+                            ErrorCode::Forbidden,
+                            format!("you are not in group chat {chat_id}"),
+                        )
                     })?,
             )
         }
@@ -243,7 +268,10 @@ pub(crate) fn post(
             let state = if status == DeliveryStatus::Capped {
                 "capped".to_string()
             } else {
-                member_view(st, &m)["state"].as_str().unwrap_or("closed").to_string()
+                member_view(st, &m)["state"]
+                    .as_str()
+                    .unwrap_or("closed")
+                    .to_string()
             };
             json!({ "label": m.label, "state": state })
         })
@@ -308,14 +336,28 @@ fn held_line(label: &str) -> String {
 /// leave them waiting (see `MemberState`).
 pub(crate) fn route(st: &State, now: Instant) -> Result<(), Fail> {
     // Shown to nobody yet and its window went away: route it again.
-    for d in st.store.deliveries_with_status(&[DeliveryStatus::Assigned])? {
-        let online = d.agent_id.as_deref().is_some_and(|a| st.registry.get(a).is_some());
+    for d in st
+        .store
+        .deliveries_with_status(&[DeliveryStatus::Assigned])?
+    {
+        let online = d
+            .agent_id
+            .as_deref()
+            .is_some_and(|a| st.registry.get(a).is_some());
         if !d.pushed && !online {
-            st.store
-                .set_delivery(d.id, DeliveryStatus::Pending, None, None, d.reason.as_deref())?;
+            st.store.set_delivery(
+                d.id,
+                DeliveryStatus::Pending,
+                None,
+                None,
+                d.reason.as_deref(),
+            )?;
         }
     }
-    for d in st.store.deliveries_with_status(&[DeliveryStatus::Pending])? {
+    for d in st
+        .store
+        .deliveries_with_status(&[DeliveryStatus::Pending])?
+    {
         let chat = st.store.chat(d.chat_id)?;
         if chat.closed {
             continue;
@@ -397,11 +439,14 @@ pub(crate) fn enqueue_chat_launch(
             format!("{}'s session {} is gone", m.label, m.session_id),
         ));
     }
-    let can_write = crate::config::sandbox_available(m.kind) || st.cfg.launch.allow_unsandboxed_write;
+    let can_write =
+        crate::config::sandbox_available(m.kind) || st.cfg.launch.allow_unsandboxed_write;
     let chat_wt = |wt: Option<PathBuf>| {
         (
             wt.unwrap_or_else(|| st.chat.home.chat_worktree_dir(chat.id)),
-            chat.branch.clone().unwrap_or_else(|| workspace::chat_branch(chat.id)),
+            chat.branch
+                .clone()
+                .unwrap_or_else(|| workspace::chat_branch(chat.id)),
         )
     };
     // A write turn edits the chat's worktree (made when it starts); a read
@@ -412,9 +457,14 @@ pub(crate) fn enqueue_chat_launch(
         if chat.may_edit && !st.store.has_post(chat.id, "system", WINDOWS_CLAUDE)? {
             st.store.insert_post(chat.id, "system", WINDOWS_CLAUDE)?;
         }
-        (LaunchMode::Read, chat.worktree.clone().map(|w| chat_wt(Some(w))))
+        (
+            LaunchMode::Read,
+            chat.worktree.clone().map(|w| chat_wt(Some(w))),
+        )
     };
-    let workdir = worktree.as_ref().map_or_else(|| m.workdir.clone(), |(w, _)| w.clone());
+    let workdir = worktree
+        .as_ref()
+        .map_or_else(|| m.workdir.clone(), |(w, _)| w.clone());
     let prompt = crate::launch::chat_prompt(
         chat.id,
         chat.thread_id,
@@ -497,8 +547,11 @@ pub(crate) fn launch_queued(st: &State, l: &LaunchInfo, reason: &str) -> Result<
         return Ok(());
     };
     let m = st.store.member(member_id)?;
-    st.store
-        .insert_post(chat_id, "system", &format!("{} is queued: {reason}", m.label))?;
+    st.store.insert_post(
+        chat_id,
+        "system",
+        &format!("{} is queued: {reason}", m.label),
+    )?;
     Ok(())
 }
 
@@ -565,9 +618,9 @@ fn user_only(conn: &Conn) -> Result<(), Fail> {
 fn may_see(st: &State, who: &Caller, chat_id: i64) -> Result<(), Fail> {
     match who {
         Caller::User => Ok(()),
-        Caller::Agent { session: Some(sid), .. } if member_by_session(st, chat_id, sid)?.is_some() => {
-            Ok(())
-        }
+        Caller::Agent {
+            session: Some(sid), ..
+        } if member_by_session(st, chat_id, sid)?.is_some() => Ok(()),
         Caller::Agent { .. } => Err(fail(
             ErrorCode::Forbidden,
             format!("you are not in group chat {chat_id}"),
@@ -638,7 +691,9 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
             let chats = match caller(st, conn)? {
                 Caller::User => st.store.list_chats(include_closed)?,
                 Caller::Agent { session: None, .. } => Vec::new(),
-                Caller::Agent { session: Some(sid), .. } => st
+                Caller::Agent {
+                    session: Some(sid), ..
+                } => st
                     .store
                     .member_for_session(&sid)?
                     .iter()
@@ -672,7 +727,10 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
             user_only(conn)?;
             let m = member_by_label(st, chat_id, &label)?;
             if member_by_session(st, chat_id, &session_id)?.is_some() {
-                return Err(fail(ErrorCode::Invalid, "that session is already in this chat"));
+                return Err(fail(
+                    ErrorCode::Invalid,
+                    "that session is already in this chat",
+                ));
             }
             let meta = find_session(st, m.kind, &session_id)?;
             st.store
@@ -690,8 +748,13 @@ fn op(st: &State, conn: &Conn, req: Request) -> Reply {
 pub(crate) fn close(st: &mut State, chat_id: i64) -> Result<(), Fail> {
     for l in st.store.launches_with_status(LaunchStatus::Queued)? {
         if l.chat_id == Some(chat_id) {
-            st.store
-                .set_launch_ended(l.id, LaunchStatus::Killed, Some("the chat was closed"), None, None)?;
+            st.store.set_launch_ended(
+                l.id,
+                LaunchStatus::Killed,
+                Some("the chat was closed"),
+                None,
+                None,
+            )?;
         }
     }
     for l in st.store.launches_with_status(LaunchStatus::Running)? {
@@ -732,7 +795,9 @@ fn start_group_chat(st: &State, conn: &Conn, with: &str, title: Option<String>) 
                 .ok_or_else(|| {
                     fail(
                         ErrorCode::NotFound,
-                        format!("no recent {kind} session in this repo; pass its session ID instead"),
+                        format!(
+                            "no recent {kind} session in this repo; pass its session ID instead"
+                        ),
                     )
                 })?
         }

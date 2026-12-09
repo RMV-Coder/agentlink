@@ -16,8 +16,11 @@ fn store(e: &Env) -> Store {
 }
 
 fn post(c: &mut Client, chat: i64, body: &str) -> Value {
-    c.call(&Request::ChatPost { chat_id: chat, body: body.into() })
-        .unwrap()
+    c.call(&Request::ChatPost {
+        chat_id: chat,
+        body: body.into(),
+    })
+    .unwrap()
 }
 
 fn deliveries(s: &Store, status: DeliveryStatus) -> usize {
@@ -47,7 +50,9 @@ fn user_post_names_member_creates_delivery() {
     assert_eq!(v["named"][0]["label"], "codex");
     let s = store(&e);
     // Nobody has codex open, so its turn is resumed in the background.
-    let d = s.deliveries_with_status(&[DeliveryStatus::Launched]).unwrap();
+    let d = s
+        .deliveries_with_status(&[DeliveryStatus::Launched])
+        .unwrap();
     assert_eq!(d.len(), 1);
     assert!(!d[0].by_ai);
     assert_eq!(s.member(d[0].member_id).unwrap().label, "codex");
@@ -67,8 +72,17 @@ fn agent_cannot_post_to_chat_it_is_not_in() {
     let (e, roots, _d) = chat_env();
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
     let (mut other, _) = register(&e, AgentKind::Claude, 900);
-    set_session(&e, 900, AgentKind::Claude, "99999999-0000-4000-8000-000000000009", HookEvent::SessionStart);
-    let r = other.call(&Request::ChatPost { chat_id: id, body: "hi".into() });
+    set_session(
+        &e,
+        900,
+        AgentKind::Claude,
+        "99999999-0000-4000-8000-000000000009",
+        HookEvent::SessionStart,
+    );
+    let r = other.call(&Request::ChatPost {
+        chat_id: id,
+        body: "hi".into(),
+    });
     assert_eq!(code_of(r), ErrorCode::Forbidden);
 }
 
@@ -78,8 +92,20 @@ fn codex_and_claude_ping_pong_stops_at_cap() {
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
     let (mut claude, _) = register(&e, AgentKind::Claude, 100);
     let (mut codex, _) = register(&e, AgentKind::Codex, 4242);
-    set_session(&e, 100, AgentKind::Claude, CLAUDE_SID, HookEvent::SessionStart);
-    set_session(&e, 4242, AgentKind::Codex, CODEX_SID, HookEvent::SessionStart);
+    set_session(
+        &e,
+        100,
+        AgentKind::Claude,
+        CLAUDE_SID,
+        HookEvent::SessionStart,
+    );
+    set_session(
+        &e,
+        4242,
+        AgentKind::Codex,
+        CODEX_SID,
+        HookEvent::SessionStart,
+    );
     for i in 0..6 {
         if i % 2 == 0 {
             post(&mut claude, id, "@codex your turn");
@@ -95,8 +121,18 @@ fn codex_and_claude_ping_pong_stops_at_cap() {
             DeliveryStatus::Capped,
         ])
         .unwrap();
-    assert_eq!(all.iter().filter(|d| d.status != DeliveryStatus::Capped).count(), 4);
-    assert_eq!(all.iter().filter(|d| d.status == DeliveryStatus::Capped).count(), 2);
+    assert_eq!(
+        all.iter()
+            .filter(|d| d.status != DeliveryStatus::Capped)
+            .count(),
+        4
+    );
+    assert_eq!(
+        all.iter()
+            .filter(|d| d.status == DeliveryStatus::Capped)
+            .count(),
+        2
+    );
     let notes: Vec<_> = s
         .posts_after(id, 0, 50)
         .unwrap()
@@ -108,7 +144,10 @@ fn codex_and_claude_ping_pong_stops_at_cap() {
     post(&mut user(&e), id, "@claude carry on");
     post(&mut codex, id, "@claude one more");
     let capped = deliveries(&s, DeliveryStatus::Capped);
-    assert_eq!(capped, 2, "after the user's post the next AI naming is delivered");
+    assert_eq!(
+        capped, 2,
+        "after the user's post the next AI naming is delivered"
+    );
 }
 
 #[test]
@@ -116,7 +155,9 @@ fn chat_open_refused_from_agent_descendant() {
     let (e, _roots, _d) = chat_env();
     let (_a, _) = register(&e, AgentKind::Claude, 777);
     let mut c = Client::connect(&e.home).unwrap();
-    let r = c.call(&Request::ChatOpen { ancestor_pids: vec![1, 777] });
+    let r = c.call(&Request::ChatOpen {
+        ancestor_pids: vec![1, 777],
+    });
     assert_eq!(code_of(r), ErrorCode::Forbidden);
 }
 
@@ -142,13 +183,26 @@ fn user_only_requests_refused_for_plain_and_agent_conns() {
 fn start_group_chat_needs_known_session() {
     let (e, roots, _d) = chat_env();
     let (mut claude, _) = register(&e, AgentKind::Claude, 100);
-    let start = || Request::StartGroupChat { with: "codex".into(), title: None };
+    let start = || Request::StartGroupChat {
+        with: "codex".into(),
+        title: None,
+    };
     let r = claude.call(&start());
     let err = r.expect_err("no session yet");
-    assert!(err.to_string().contains("send any prompt in this window first"), "{err}");
+    assert!(
+        err.to_string()
+            .contains("send any prompt in this window first"),
+        "{err}"
+    );
     write_session(&roots, AgentKind::Claude, CLAUDE_SID, &e.repo);
     write_session(&roots, AgentKind::Codex, CODEX_SID, &e.repo);
-    set_session(&e, 100, AgentKind::Claude, CLAUDE_SID, HookEvent::PromptSubmit);
+    set_session(
+        &e,
+        100,
+        AgentKind::Claude,
+        CLAUDE_SID,
+        HookEvent::PromptSubmit,
+    );
     let v = claude.call(&start()).unwrap();
     let labels: Vec<&str> = v["members"]
         .as_array()
@@ -167,8 +221,16 @@ fn member_can_read_chat_thread() {
     let thread = chat["thread_id"].as_i64().unwrap();
     post(&mut user(&e), chat["id"].as_i64().unwrap(), "hello all");
     let (mut claude, _) = register(&e, AgentKind::Claude, 100);
-    set_session(&e, 100, AgentKind::Claude, CLAUDE_SID, HookEvent::SessionStart);
-    let v = claude.call(&Request::ReadThread { thread_id: thread }).unwrap();
+    set_session(
+        &e,
+        100,
+        AgentKind::Claude,
+        CLAUDE_SID,
+        HookEvent::SessionStart,
+    );
+    let v = claude
+        .call(&Request::ReadThread { thread_id: thread })
+        .unwrap();
     assert_eq!(v.as_array().unwrap().len(), 1);
     let (mut other, _) = register(&e, AgentKind::Codex, 555);
     assert_eq!(
@@ -183,8 +245,20 @@ fn wait_chat_returns_named_answer() {
     let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
     let (mut claude, _) = register(&e, AgentKind::Claude, 100);
     let (mut codex, _) = register(&e, AgentKind::Codex, 4242);
-    set_session(&e, 100, AgentKind::Claude, CLAUDE_SID, HookEvent::SessionStart);
-    set_session(&e, 4242, AgentKind::Codex, CODEX_SID, HookEvent::SessionStart);
+    set_session(
+        &e,
+        100,
+        AgentKind::Claude,
+        CLAUDE_SID,
+        HookEvent::SessionStart,
+    );
+    set_session(
+        &e,
+        4242,
+        AgentKind::Codex,
+        CODEX_SID,
+        HookEvent::SessionStart,
+    );
     let asked = post(&mut claude, id, "@codex ready?");
     let after = asked["post"]["id"].as_i64().unwrap();
     let t = std::thread::spawn(move || {
