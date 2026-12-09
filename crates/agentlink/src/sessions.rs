@@ -209,7 +209,7 @@ pub fn recent(roots: &SessionRoots, limit: usize, skip: &HashSet<String>) -> Vec
                 .map(|p| (mtime_ms(&p), AgentKind::Codex, p, None)),
         )
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|f| std::cmp::Reverse(f.0));
     let mut out = Vec::new();
     for (_, kind, p, id) in files {
         if out.len() >= limit {
