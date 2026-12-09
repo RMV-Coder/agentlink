@@ -126,6 +126,18 @@ impl Store {
             .max_by_key(|r| r.path.as_os_str().len()))
     }
 
+    /// Turn network access on or off for headless agents launched into `name`.
+    pub fn set_repo_network(&self, name: &str, network: bool) -> Result<RepoInfo> {
+        let n = self.conn.execute(
+            "UPDATE repos SET network = ?2 WHERE name = ?1 AND removed = 0",
+            (name, i64::from(network)),
+        )?;
+        if n == 0 {
+            return Err(StoreError::NotFound);
+        }
+        self.repo_by_name(name)?.ok_or(StoreError::NotFound)
+    }
+
     /// Forget a known repo: it can no longer be addressed or launched into
     /// until a session registers there again. History is kept.
     pub fn remove_repo(&self, name: &str) -> Result<()> {

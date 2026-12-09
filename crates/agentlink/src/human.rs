@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde_json::Value;
 
 use crate::client::Client;
-use crate::model::{AgentInfo, Message, RepoInfo, TaskInfo};
+use crate::model::{AgentInfo, LaunchInfo, Message, RepoInfo, TaskInfo};
 use crate::paths::Home;
 use crate::wire::Request;
 
@@ -136,6 +136,70 @@ pub fn ps(home: &Home, json: bool) -> Result<ExitCode> {
             t.title
         );
     }
+    let launches: Vec<LaunchInfo> =
+        serde_json::from_value(v["launches"].clone()).unwrap_or_default();
+    println!(
+        "
+Launches: {}",
+        launches.len()
+    );
+    for l in &launches {
+        let what = l
+            .task_id
+            .map_or_else(|| "wake".to_string(), |t| format!("T{t}"));
+        println!(
+            "  L{:<5} {:<8} {:<6} {:<6} {:<6} {}",
+            l.id,
+            l.status.as_str(),
+            l.kind.as_str(),
+            l.mode.as_str(),
+            what,
+            l.reason.as_deref().unwrap_or("")
+        );
+    }
+    let kept: Vec<LaunchInfo> = serde_json::from_value(v["kept"].clone()).unwrap_or_default();
+    if !kept.is_empty() {
+        println!(
+            "
+Kept for follow-ups: {}",
+            kept.len()
+        );
+        for l in &kept {
+            println!(
+                "  L{:<5} {:<6} {}",
+                l.id,
+                l.kind.as_str(),
+                l.worktree
+                    .as_deref()
+                    .map_or_else(|| "(session only)".to_string(), |p| p.display().to_string())
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn kill(home: &Home, task: &str) -> Result<ExitCode> {
+    let id: i64 = task
+        .trim_start_matches(['T', 't'])
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{task:?} is not a task (use T12 or 12)"))?;
+    let v = client(home)?.call(&Request::Kill { task_id: id })?;
+    let ids: Vec<i64> = serde_json::from_value(v)?;
+    if ids.is_empty() {
+        println!("T{id} has no queued or running launch.");
+    } else {
+        let list: Vec<String> = ids.iter().map(|l| format!("L{l}")).collect();
+        println!("Stopping {} for T{id}.", list.join(", "));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn gc(home: &Home) -> Result<ExitCode> {
+    let v = client(home)?.call(&Request::Gc)?;
+    println!(
+        "Removed {} worktree(s); pruned {} thread(s).",
+        v["worktrees_removed"], v["threads_pruned"]
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -144,7 +208,7 @@ pub fn set_paused(home: &Home, paused: bool) -> Result<ExitCode> {
     println!(
         "{}",
         if paused {
-            "agentlink paused: hooks deliver nothing until `agentlink resume`."
+            "agentlink paused: hooks deliver nothing and no launch starts until `agentlink resume`."
         } else {
             "agentlink resumed."
         }
@@ -174,6 +238,49 @@ pub fn repos_add(home: &Home, path: &std::path::Path, json: bool) -> Result<Exit
     let r: RepoInfo = serde_json::from_value(v)?;
     println!("Known repo {} → {}", r.name, r.path.display());
     Ok(ExitCode::SUCCESS)
+}
+
+/// `agentlink repos set <name> network=on|off`.
+pub fn repos_set(home: &Home, name: &str, setting: &str, json: bool) -> Result<ExitCode> {
+    let network = match setting {
+        "network=on" => true,
+        "network=off" => false,
+        other => anyhow::bail!("unknown setting {other:?}: use network=on or network=off"),
+    };
+    let v = client(home)?.call(&Request::ReposSet {
+        name: name.to_string(),
+        network,
+    })?;
+    if json {
+        return print_json(&v);
+    }
+    let r: RepoInfo = serde_json::from_value(v)?;
+    println!(
+        "{}: network {} for headless agents",
+        r.name,
+        if r.network { "on" } else { "off" }
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `agentlink config`: where the config is, what's in effect, and whether it's valid.
+pub fn config(home: &Home) -> Result<ExitCode> {
+    let path = crate::config::config_path(home);
+    println!("# {}", path.display());
+    match crate::config::Config::load(home) {
+        Ok(c) => {
+            if !path.exists() {
+                println!("# (no file: these are the defaults; `agentlink install` writes them)");
+            }
+            print!("{}", toml::to_string_pretty(&c)?);
+            println!("# valid");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(e) => {
+            println!("# INVALID: {e:#}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }
 
 pub fn repos_rm(home: &Home, name: &str) -> Result<ExitCode> {

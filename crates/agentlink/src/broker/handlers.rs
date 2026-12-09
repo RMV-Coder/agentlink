@@ -96,7 +96,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             repo_path,
             parent_pid,
             origin,
-            launch_task,
+            launch_id,
             previous_id,
         } => register(
             shared,
@@ -105,7 +105,7 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             &repo_path,
             parent_pid,
             origin,
-            launch_task,
+            launch_id,
             previous_id.as_deref(),
         ),
         Request::HookPoll {
@@ -137,10 +137,20 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
         ),
         Request::Ps => {
             let st = shared.lock();
+            let mut active = st
+                .store
+                .launches_with_status(crate::model::LaunchStatus::Running)?;
+            active.extend(
+                st.store
+                    .launches_with_status(crate::model::LaunchStatus::Queued)?,
+            );
+            active.sort_by_key(|l| l.id);
             Ok(json!({
                 "agents": st.store.online_agents()?,
                 "open_tasks": st.store.open_tasks()?,
                 "paused": st.store.get_flag("paused")?,
+                "launches": active,
+                "kept": st.store.kept_launches(crate::model::now_ms())?,
             }))
         }
         Request::ReposList => to_value(&shared.lock().store.list_repos()?),
@@ -156,6 +166,11 @@ fn dispatch(shared: &Shared, conn: &mut Conn, req: Request) -> Reply {
             shared.lock().store.remove_repo(&name)?;
             Ok(json!({ "removed": name }))
         }
+        Request::ReposSet { name, network } => {
+            to_value(&shared.lock().store.set_repo_network(&name, network)?)
+        }
+        Request::Kill { task_id } => to_value(&super::launches::kill(shared, task_id)?),
+        Request::Gc => super::launches::gc(shared),
         Request::SetPaused { paused } => {
             shared.lock().store.set_flag("paused", paused)?;
             Ok(json!({ "paused": paused }))
@@ -183,14 +198,14 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
         Request::Whoami => to_value(&st.store.agent(&me.id)?),
         Request::ListAgents => {
             let agents = st.store.online_agents()?;
-            Ok(json!({ "agents": agents, "launchable": Vec::<AgentKind>::new() }))
+            Ok(json!({ "agents": agents, "launchable": st.programs }))
         }
         Request::Send {
             to,
             body,
             subject,
             thread_id,
-            wake: _,
+            wake,
         } => {
             if let Some(t) = thread_id
                 && !st.store.in_thread(t, &me.id)?
@@ -214,6 +229,18 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 task_id: None,
                 hop: me.hop,
             })?;
+            let resumed = thread_id.is_some()
+                && super::launches::maybe_resume(st, &me.id, me.hop, &m, to_kind, to_repo_id)?;
+            if wake && !resumed && to_agent.is_none() && st.programs.contains(&to_kind) {
+                super::launches::enqueue_wake(
+                    st,
+                    &me.id,
+                    me.hop,
+                    m.thread_id,
+                    to_kind,
+                    to_repo_id,
+                )?;
+            }
             Ok(json!({ "message_id": m.id, "thread_id": m.thread_id, "delivered_to": to_agent }))
         }
         Request::Inbox { unread_only, limit } => {
@@ -254,6 +281,7 @@ fn registered_op(st: &mut State, me: &Me, req: Request) -> Reply {
                 task_id: orig.task_id,
                 hop: me.hop,
             })?;
+            super::launches::maybe_resume(st, &me.id, me.hop, &m, to_kind, to_repo_id)?;
             Ok(json!({ "message_id": m.id, "thread_id": m.thread_id }))
         }
         other => super::tasks::task_op(st, me, other),
@@ -313,26 +341,43 @@ fn register(
     repo_path: &Path,
     parent_pid: u32,
     origin: Origin,
-    launch_task: Option<i64>,
+    launch_id: Option<i64>,
     previous_id: Option<&str>,
 ) -> Reply {
     let mut st = shared.lock();
     if let Some(me) = &conn.agent {
         return to_value(&st.store.agent(&me.id)?);
     }
-    let repo = st.store.ensure_repo(repo_path).map_err(|e| {
-        fail(
-            ErrorCode::Invalid,
-            format!("repo path {}: {e}", repo_path.display()),
-        )
-    })?;
-    let hop = match launch_task {
-        Some(t) => st.store.task(t).map(|t| t.hop + 1).unwrap_or(0),
-        None => 0,
+    // A launched agent belongs to its launch's repo, wherever it started.
+    let launch = match launch_id {
+        Some(id) => Some(
+            st.store
+                .launch(id)
+                .map_err(|_| fail(ErrorCode::NotFound, format!("no launch L{id}")))?,
+        ),
+        None => None,
+    };
+    let task_launch = launch.as_ref().and_then(|l| l.task_id);
+    let (repo, hop, origin) = match &launch {
+        Some(l) => (st.store.repo(l.repo_id)?, l.hop, Origin::Launched),
+        None => {
+            let repo = st.store.ensure_repo(repo_path).map_err(|e| {
+                fail(
+                    ErrorCode::Invalid,
+                    format!("repo path {}: {e}", repo_path.display()),
+                )
+            })?;
+            (repo, 0, origin)
+        }
     };
     // After a reconnect, the session keeps its id (and so its mail and tasks)
     // unless another live connection holds it.
-    let reused = match previous_id {
+    // A resumed launch continues its session, so it keeps that agent's id too.
+    let resumed_id = match launch.as_ref().and_then(|l| l.resume_of) {
+        Some(prev) => st.store.launch(prev)?.agent_id,
+        None => None,
+    };
+    let reused = match previous_id.or(resumed_id.as_deref()) {
         Some(prev) if st.registry.get(prev).is_none() => {
             st.store.reuse_agent(prev, kind, repo.id, parent_pid)?
         }
@@ -342,13 +387,35 @@ fn register(
         Some(a) => a,
         None => {
             let a = st.store.create_agent(kind, repo.id, origin, parent_pid)?;
-            st.store.rebind_from_offline(&a, repo.id)?;
+            if task_launch.is_none() {
+                st.store.rebind_from_offline(&a, repo.id)?;
+            }
             a
         }
     };
-    st.registry
-        .bind(&agent.id, conn.id, kind, repo.id, parent_pid);
-    st.store.bind_unassigned(&agent, repo.id)?;
+    st.registry.bind(
+        &agent.id,
+        conn.id,
+        kind,
+        repo.id,
+        parent_pid,
+        launch.is_some(),
+    );
+    if let Some(l) = &launch {
+        st.store.set_launch_agent(l.id, &agent.id)?;
+        if let Some(t) = l.task_id {
+            let task = st.store.task(t)?;
+            if task.status == crate::model::TaskStatus::Open && task.assignee.is_none() {
+                let opener = st.store.task_message(t)?;
+                st.store
+                    .rebind_task_mail(opener.id, task.thread_id, &agent, repo.id)?;
+            }
+        }
+    }
+    // A task launch takes only its task's mail; others take what is waiting.
+    if task_launch.is_none() {
+        st.store.bind_unassigned(&agent, repo.id)?;
+    }
     conn.agent = Some(Me {
         id: agent.id.clone(),
         kind,

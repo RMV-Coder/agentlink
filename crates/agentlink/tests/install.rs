@@ -27,6 +27,7 @@ fn dirs() -> Dirs {
             claude_dir: claude,
             codex_dir: codex,
             exe: PathBuf::from(EXE),
+            agentlink_home: t.path().join("agentlink"),
         },
         _t: t,
     }
@@ -149,6 +150,33 @@ fn codex_config_keeps_other_tables() {
     );
 }
 
+#[test]
+fn install_writes_default_config_once() {
+    let d = dirs();
+    let cfg = d.paths.agentlink_home.join("agentlink.toml");
+    install(&d.paths, &FakeRunner::default()).unwrap();
+    let first = std::fs::read_to_string(&cfg).unwrap();
+    assert_eq!(first, agentlink::config::default_toml());
+    std::fs::write(&cfg, "[launch]\nper_hour = 4\n").unwrap();
+    install(&d.paths, &FakeRunner::default()).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&cfg).unwrap(),
+        "[launch]\nper_hour = 4\n",
+        "a user's config is never overwritten"
+    );
+}
+
+#[test]
+fn plan_shows_launch_profile() {
+    let d = dirs();
+    let text = agentlink::install::plan(&d.paths).join("\n");
+    assert!(text.contains("Reviewers"), "{text}");
+    assert!(text.contains("network"), "{text}");
+    if cfg!(windows) {
+        assert!(text.contains("allow_unsandboxed_write"), "{text}");
+    }
+}
+
 /// Without this, `codex exec` cancels every agentlink call ("user cancelled
 /// MCP tool call") and interactive Codex asks before each one.
 #[test]
@@ -225,5 +253,64 @@ fn doctor_on_path_check_uses_path_not_exe_dir() {
             .unwrap()
             .ok
     );
+    broker.shutdown();
+}
+
+#[test]
+fn doctor_reports_logins() {
+    let d = dirs();
+    let home = agentlink::paths::Home::at(d._t.path().join("home"));
+    let broker = agentlink::broker::spawn_in_thread(
+        home.clone(),
+        agentlink::broker::BrokerOpts {
+            programs_on_path: Some(Vec::new()),
+            ..agentlink::broker::BrokerOpts::default()
+        },
+    )
+    .unwrap();
+    let runner = FakeRunner::default()
+        .reply("gh auth status", 0, "")
+        .reply("claude auth status", 0, r#"{"loggedIn":false}"#)
+        .reply("codex login status", 0, "Logged in using ChatGPT");
+    let checks = agentlink::install::doctor(&d.paths, &runner, &home, None);
+    let get = |name: &str| {
+        checks
+            .iter()
+            .find(|c| c.name == name)
+            .unwrap_or_else(|| panic!("no {name} check in {checks:?}"))
+            .clone()
+    };
+    assert!(get("gh logged in").ok);
+    let claude = get("claude logged in");
+    assert!(!claude.ok);
+    assert_eq!(claude.detail, "run: claude auth login");
+    assert!(get("codex logged in").ok);
+    let cfg = get("agentlink.toml");
+    assert!(cfg.ok && cfg.detail.starts_with("valid"), "{cfg:?}");
+    broker.shutdown();
+}
+
+#[test]
+fn doctor_flags_invalid_config() {
+    let d = dirs();
+    let home = agentlink::paths::Home::at(d._t.path().join("home"));
+    std::fs::create_dir_all(&home.root).unwrap();
+    std::fs::write(
+        agentlink::config::config_path(&home),
+        "[profiles.review]\ncodex_sandbox = \"danger-full-access\"\n",
+    )
+    .unwrap();
+    let broker = agentlink::broker::spawn_in_thread(
+        home.clone(),
+        agentlink::broker::BrokerOpts {
+            programs_on_path: Some(Vec::new()),
+            ..agentlink::broker::BrokerOpts::default()
+        },
+    )
+    .unwrap();
+    let checks = agentlink::install::doctor(&d.paths, &FakeRunner::default(), &home, None);
+    let cfg = checks.iter().find(|c| c.name == "agentlink.toml").unwrap();
+    assert!(!cfg.ok);
+    assert!(cfg.detail.contains("danger-full-access"), "{cfg:?}");
     broker.shutdown();
 }

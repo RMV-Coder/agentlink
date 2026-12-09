@@ -26,8 +26,9 @@ pub enum Request {
         repo_path: PathBuf,
         parent_pid: u32,
         origin: Origin,
+        /// Set by a launched agent (`$AGENTLINK_LAUNCH`): the launch it belongs to.
         #[serde(default)]
-        launch_task: Option<i64>,
+        launch_id: Option<i64>,
         /// The id this session had before a reconnect: reused if that agent is offline.
         #[serde(default)]
         previous_id: Option<String>,
@@ -123,6 +124,12 @@ pub enum Request {
     SetPaused {
         paused: bool,
     },
+    /// Human CLI: stop a task's launches (and fail the task).
+    Kill {
+        task_id: i64,
+    },
+    /// Human CLI: remove expired worktrees, prune old threads.
+    Gc,
     /// Human CLI: recent messages, or one thread.
     Log {
         #[serde(default)]
@@ -144,6 +151,10 @@ pub enum Request {
     },
     ReposRm {
         name: String,
+    },
+    ReposSet {
+        name: String,
+        network: bool,
     },
 }
 

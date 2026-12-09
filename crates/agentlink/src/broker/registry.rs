@@ -14,6 +14,8 @@ pub struct Live {
     pub last_active: Instant,
     /// Consecutive Stop-hook pushes since the last prompt (hooks).
     pub stop_pushes: u32,
+    /// Started headless by the broker for one job: not a target for kind addresses.
+    pub launched: bool,
 }
 
 #[derive(Debug, Default)]
@@ -29,6 +31,7 @@ impl Registry {
         kind: AgentKind,
         repo_id: i64,
         parent_pid: u32,
+        launched: bool,
     ) {
         self.live.insert(
             agent_id.to_string(),
@@ -39,6 +42,7 @@ impl Registry {
                 repo_id,
                 last_active: Instant::now(),
                 stop_pushes: 0,
+                launched,
             },
         );
     }
@@ -60,11 +64,14 @@ impl Registry {
         }
     }
 
-    /// The most recently active live agent of `kind` in `repo_id`.
+    /// The most recently active live (interactive, not launched) agent of
+    /// `kind` in `repo_id`.
     pub fn live(&self, kind: AgentKind, repo_id: i64, except: &str) -> Option<String> {
         self.live
             .iter()
-            .filter(|(id, l)| l.kind == kind && l.repo_id == repo_id && id.as_str() != except)
+            .filter(|(id, l)| {
+                l.kind == kind && l.repo_id == repo_id && !l.launched && id.as_str() != except
+            })
             .max_by_key(|(_, l)| l.last_active)
             .map(|(id, _)| id.clone())
     }

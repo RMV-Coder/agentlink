@@ -529,3 +529,27 @@ fn task_tools_frame_peer_written_fields() {
         }
     }
 }
+
+#[test]
+fn get_task_shows_context_and_launches() {
+    use agentlink::mcp::tools::render;
+    let task = json!({
+        "id": 7, "kind": "review", "requester": "claude@app#1", "assignee": null,
+        "to": "codex", "title": "Review PR 4", "instructions": "Review PR 4.",
+        "status": "open", "result": null, "thread_id": 1, "write": false,
+        "pr": "4", "branch": null, "base_branch": null, "focus": null, "hop": 0,
+        "created_at": 0, "updated_at": 0, "context": "PR #4: CONTEXT-DIFF-IGNORE-RULES"
+    });
+    let data = json!({
+        "task": task, "thread": [],
+        "launches": [{ "id": 3, "kind": "codex", "mode": "review", "status": "running",
+                       "reason": null, "log_path": "C:/h/launches/L3/log.txt" }]
+    });
+    let text = render("get_task", &data);
+    assert!(text.contains("CONTEXT-DIFF"), "{text}");
+    assert!(
+        !outside_frames(&text).contains("CONTEXT-DIFF"),
+        "context is peer data: {text}"
+    );
+    assert!(text.contains("L3") && text.contains("L3/log.txt"), "{text}");
+}

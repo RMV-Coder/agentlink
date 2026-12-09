@@ -35,7 +35,7 @@ pub struct NewTask {
 
 const COLS: &str =
     "id, thread_id, kind, requester, assignee, to_target, title, instructions, write,
-                    pr, branch, base_branch, focus, status, result, hop, created_at, updated_at";
+                    pr, branch, base_branch, focus, status, result, hop, created_at, updated_at, context";
 
 fn row_task(r: &Row<'_>) -> rusqlite::Result<TaskInfo> {
     let result: Option<String> = r.get(14)?;
@@ -58,6 +58,7 @@ fn row_task(r: &Row<'_>) -> rusqlite::Result<TaskInfo> {
         hop: u32::try_from(r.get::<_, i64>(15)?).unwrap_or(0),
         created_at: r.get(16)?,
         updated_at: r.get(17)?,
+        context: r.get(18)?,
     })
 }
 
@@ -92,6 +93,16 @@ impl Store {
             ],
         )?;
         self.task(self.conn.last_insert_rowid())
+    }
+
+    pub fn set_task_context(&self, id: i64, context: &str) -> Result<()> {
+        let n = self
+            .conn
+            .execute("UPDATE tasks SET context = ?2 WHERE id = ?1", (id, context))?;
+        if n == 0 {
+            return Err(super::StoreError::NotFound);
+        }
+        Ok(())
     }
 
     pub fn task(&self, id: i64) -> Result<TaskInfo> {

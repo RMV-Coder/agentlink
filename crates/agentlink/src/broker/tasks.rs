@@ -83,7 +83,22 @@ pub(super) fn task_op(st: &mut State, me: &Me, req: Request) -> Reply {
         Request::GetTask { id } => {
             let task = visible_task(st, me, id)?;
             let thread = st.store.thread(task.thread_id)?;
-            Ok(json!({ "task": task, "thread": thread }))
+            let launches: Vec<Value> = st
+                .store
+                .launches_for_task(id)?
+                .into_iter()
+                .map(|l| {
+                    json!({
+                        "id": l.id,
+                        "kind": l.kind,
+                        "mode": l.mode,
+                        "status": l.status,
+                        "reason": l.reason,
+                        "log_path": l.log_path,
+                    })
+                })
+                .collect();
+            Ok(json!({ "task": task, "thread": thread, "launches": launches }))
         }
         Request::UpdateTask { id, status, note } => {
             if !matches!(status, TaskStatus::Claimed | TaskStatus::InProgress) {
@@ -157,6 +172,7 @@ pub(super) fn task_op(st: &mut State, me: &Me, req: Request) -> Reply {
             }
             ensure_open(&task)?;
             st.store.set_task_status(id, TaskStatus::Cancelled, None)?;
+            super::launches::stop_task_launches(st, id)?;
             let opener = st.store.task_message(id)?;
             let target = task.assignee.clone().or(opener.to.clone());
             let body = format!("T{id} was cancelled by {}", me.id);
@@ -203,6 +219,20 @@ fn with_repo(to: &str, repo: Option<&str>) -> String {
     }
 }
 
+/// `pr`, `branch` and `base_branch` reach git and gh as arguments: a value
+/// that looks like an option (`--output=…`) would be read as one.
+fn check_ref(name: &str, v: Option<&str>) -> Result<(), Fail> {
+    match v {
+        Some(v) if v.is_empty() || v.starts_with('-') || v.contains(char::is_whitespace) => {
+            Err(fail(
+                ErrorCode::Invalid,
+                format!("{name} {v:?} is not a valid name"),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_task(
     st: &State,
@@ -218,7 +248,15 @@ fn open_task(
     focus: Option<String>,
     refs: Value,
 ) -> Result<TaskInfo, Fail> {
+    for (name, v) in [
+        ("pr", &pr),
+        ("branch", &branch),
+        ("base_branch", &base_branch),
+    ] {
+        check_ref(name, v.as_deref())?;
+    }
     let (to_agent, to_kind, to_repo_id) = resolve_target(st, &me.id, me.repo_id, to)?;
+    let unbound = to_agent.is_none();
     let task = st.store.insert_task(NewTask {
         thread_id: None,
         kind,
@@ -252,6 +290,9 @@ fn open_task(
         task_id: Some(task.id),
         hop: me.hop,
     })?;
+    if unbound && st.programs.contains(&to_kind) {
+        super::launches::enqueue_task(st, &task, to_kind, to_repo_id)?;
+    }
     Ok(task)
 }
 

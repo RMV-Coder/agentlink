@@ -44,4 +44,14 @@ impl Home {
     pub fn log_dir(&self) -> PathBuf {
         self.root.join("logs")
     }
+
+    /// Per-launch files: log, MCP/settings JSON, fetched PR data.
+    pub fn launch_dir(&self, launch_id: i64) -> PathBuf {
+        self.root.join("launches").join(format!("L{launch_id}"))
+    }
+
+    /// The worktree a task's headless agents work in.
+    pub fn worktree_dir(&self, task_id: i64) -> PathBuf {
+        self.root.join("worktrees").join(format!("T{task_id}"))
+    }
 }

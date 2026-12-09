@@ -3,6 +3,7 @@
 //! One connection, used behind the broker's mutex. Times are unix millis.
 
 mod agents;
+mod launches;
 mod messages;
 mod repos;
 mod tasks;
@@ -11,6 +12,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+pub use launches::NewLaunch;
 pub use messages::NewMessage;
 pub use repos::canonical as canonical_path;
 pub use tasks::{NewTask, TaskRole};
@@ -33,7 +35,8 @@ pub struct Store {
     conn: Connection,
 }
 
-const MIGRATIONS: &[&str] = &[r"
+const MIGRATIONS: &[&str] = &[
+    r"
 CREATE TABLE repos (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -103,7 +106,38 @@ CREATE TABLE settings (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-"];
+",
+    r"
+CREATE TABLE launches (
+    id INTEGER PRIMARY KEY,
+    task_id INTEGER REFERENCES tasks(id),
+    thread_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    repo_id INTEGER NOT NULL REFERENCES repos(id),
+    mode TEXT NOT NULL,
+    hop INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    reason TEXT,
+    workdir TEXT,
+    worktree TEXT,
+    branch TEXT,
+    session_id TEXT,
+    agent_id TEXT,
+    resume_of INTEGER,
+    requester TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    pid INTEGER,
+    log_path TEXT,
+    created_at INTEGER NOT NULL,
+    started_at INTEGER,
+    ended_at INTEGER,
+    keep_until INTEGER
+);
+CREATE INDEX launches_status ON launches(status);
+CREATE INDEX launches_thread ON launches(thread_id);
+ALTER TABLE tasks ADD COLUMN context TEXT;
+",
+];
 
 impl Store {
     /// Open (creating if needed) the database at `path`, in WAL mode, migrated.

@@ -17,6 +17,8 @@ pub struct Paths {
     pub claude_dir: PathBuf,
     pub codex_dir: PathBuf,
     pub exe: PathBuf,
+    /// agentlink's own data dir (where `agentlink.toml` lives).
+    pub agentlink_home: PathBuf,
 }
 
 impl Paths {
@@ -36,6 +38,7 @@ impl Paths {
             claude_dir,
             codex_dir,
             exe,
+            agentlink_home: crate::paths::Home::resolve()?.root,
         })
     }
 }
@@ -71,12 +74,29 @@ pub fn plan(p: &Paths) -> Vec<String> {
             codex::hooks_path(p).display()
         ),
         "Each edited file is backed up once to <file>.agentlink-bak.".to_string(),
+        format!(
+            "agentlink: write the default launch profile to {} (kept if it exists):",
+            p.agentlink_home.join("agentlink.toml").display()
+        ),
+        "    Reviewers: read the repo and read-only git; no edits, no network.".to_string(),
+        "    Write tasks: edit, build and test in their own worktree on agentlink/<task>; no push."
+            .to_string(),
+        "    Headless agents never post to GitHub; network stays off unless `repos set <name> network=on`."
+            .to_string(),
+        "    No launch ever uses a permission-bypass flag.".to_string(),
+        if cfg!(windows) {
+            "    Claude Code has no sandbox on Windows; headless write tasks stay queued unless allow_unsandboxed_write = true."
+                .to_string()
+        } else {
+            "    Write tasks run inside each tool's sandbox.".to_string()
+        },
     ]
 }
 
 pub fn install(p: &Paths, runner: &dyn CommandRunner) -> Result<()> {
     claude::install(p, runner).context("configuring Claude Code")?;
     codex::install(p).context("configuring Codex")?;
+    crate::config::write_default_if_missing(&p.agentlink_home).context("writing agentlink.toml")?;
     Ok(())
 }
 
@@ -91,13 +111,14 @@ pub fn uninstall(p: &Paths, runner: &dyn CommandRunner) -> Result<()> {
 /// Searches only `path`: on Windows, starting a bare program name also looks in
 /// the running executable's own folder, which would make agentlink find itself.
 pub fn find_on_path(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
-    let file = if cfg!(windows) {
-        format!("{program}.exe")
+    // On Windows npm installs tools as `.cmd` shims.
+    let files: Vec<String> = if cfg!(windows) {
+        vec![format!("{program}.exe"), format!("{program}.cmd")]
     } else {
-        program.to_string()
+        vec![program.to_string()]
     };
     std::env::split_paths(path)
-        .map(|d| d.join(&file))
+        .flat_map(|d| files.iter().map(move |f| d.join(f)))
         .find(|p| p.is_file())
 }
 
@@ -199,7 +220,60 @@ pub fn doctor(
         broker.map_or_else(|e| format!("{e:#}"), |_| "ok".into()),
         true,
     );
-    let (ok, d) = ran_ok(runner, "gh", &["auth", "status"]);
-    check("gh signed in (for reviews)", ok, d, false);
+    let (ok, _) = ran_ok(runner, "gh", &["auth", "status"]);
+    check(
+        "gh logged in",
+        ok,
+        if ok {
+            "ok (reviews of PRs)".into()
+        } else {
+            "run: gh auth login".into()
+        },
+        false,
+    );
+    // Run as a launched agent would be: without this session's variables.
+    let host_env: Vec<(String, String)> = std::env::vars().collect();
+    let scrub = crate::launch::command::host_session_vars(&host_env);
+    let ok = runner
+        .run_without("claude", &["auth", "status"], &scrub)
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
+        .is_some_and(|v| v["loggedIn"] == true);
+    check(
+        "claude logged in",
+        ok,
+        if ok {
+            "ok".into()
+        } else {
+            "run: claude auth login".into()
+        },
+        false,
+    );
+    let (ok, _) = ran_ok(runner, "codex", &["login", "status"]);
+    check(
+        "codex logged in",
+        ok,
+        if ok {
+            "ok".into()
+        } else {
+            "run: codex login".into()
+        },
+        false,
+    );
+    let path = crate::config::config_path(home);
+    match crate::config::Config::load(home) {
+        Ok(_) => check(
+            "agentlink.toml",
+            true,
+            if path.exists() {
+                format!("valid ({})", path.display())
+            } else {
+                "valid (no file: defaults)".into()
+            },
+            false,
+        ),
+        Err(e) => check("agentlink.toml", false, format!("{e:#}"), true),
+    }
     out
 }

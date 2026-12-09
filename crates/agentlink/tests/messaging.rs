@@ -184,7 +184,7 @@ fn register_again(e: &Env, kind: AgentKind, pid: u32, previous: &str) -> (Client
             repo_path: e.repo.clone(),
             parent_pid: pid,
             origin: agentlink::model::Origin::Live,
-            launch_task: None,
+            launch_id: None,
             previous_id: Some(previous.to_string()),
         })
         .unwrap();
