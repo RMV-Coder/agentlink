@@ -492,12 +492,27 @@ pub(crate) fn enqueue_chat_launch(
     })?)
 }
 
-/// A chat turn ended (`supervise`, or it failed to start). Deliveries it
-/// didn't answer fail; `stat` is its worktree's shortstat, when it ran there.
+/// A chat turn ended (`supervise`). Deliveries it didn't answer fail;
+/// `stat` is its worktree's shortstat, when it ran there.
 pub(crate) fn launch_ended(
     st: &State,
     l: &LaunchInfo,
     log: Option<&Path>,
+    stat: Option<&str>,
+) -> Result<(), Fail> {
+    turn_over(st, l, Err(log), stat)
+}
+
+/// A chat turn failed to start: its deliveries fail and the chat says why.
+pub(crate) fn launch_failed(st: &State, l: &LaunchInfo, why: &str) -> Result<(), Fail> {
+    turn_over(st, l, Ok(why), None)
+}
+
+/// `outcome`: why the turn couldn't start, or the log of one that ran.
+fn turn_over(
+    st: &State,
+    l: &LaunchInfo,
+    outcome: std::result::Result<&str, Option<&Path>>,
     stat: Option<&str>,
 ) -> Result<(), Fail> {
     let (Some(chat_id), Some(member_id)) = (l.chat_id, l.member_id) else {
@@ -517,16 +532,21 @@ pub(crate) fn launch_ended(
             DeliveryStatus::Failed,
             None,
             Some(l.id),
-            Some("finished without answering"),
+            Some(match outcome {
+                Ok(_) => "couldn't start",
+                Err(_) => "finished without answering",
+            }),
         )?;
     }
     if !unanswered.is_empty() && !chat.closed {
-        let path = log.map_or_else(|| "none".to_string(), |p| p.display().to_string());
-        st.store.insert_post(
-            chat_id,
-            "system",
-            &format!("{} finished without answering (log: {path})", m.label),
-        )?;
+        let note = match outcome {
+            Ok(why) => format!("{} couldn't start: {why}", m.label),
+            Err(log) => {
+                let path = log.map_or_else(|| "none".to_string(), |p| p.display().to_string());
+                format!("{} finished without answering (log: {path})", m.label)
+            }
+        };
+        st.store.insert_post(chat_id, "system", &note)?;
     }
     if let (Some(stat), Some(branch)) = (stat.filter(|s| !s.is_empty()), &chat.branch)
         && chat.last_stat.as_deref() != Some(stat)

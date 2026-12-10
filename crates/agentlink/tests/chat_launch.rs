@@ -424,6 +424,46 @@ fn may_edit_runs_write_in_chat_worktree() {
     assert_eq!(l[0].mode, agentlink::model::LaunchMode::Write);
 }
 
+/// A leftover `agentlink/chat-<id>` (from data that was reset or moved)
+/// doesn't block the chat, and the turn is told the branch it really uses.
+#[test]
+fn leftover_chat_branch_gets_a_free_name() {
+    let sp = FakeSpawner::new(answer("ok"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    git(&e.repo, &["branch", &format!("agentlink/chat-{id}")]);
+    set_edit(&e, id, true);
+    post(&mut user(&e), id, "@codex fix it");
+    eventually("the launch", || sp.cmds().len() == 1);
+    let want = format!("agentlink/chat-{id}-2");
+    let prompt = sp.cmds()[0].args.last().unwrap().clone();
+    assert!(prompt.contains(&format!("on branch {want},")), "{prompt}");
+    assert_eq!(
+        store(&e).chat(id).unwrap().branch.as_deref(),
+        Some(want.as_str())
+    );
+    assert_eq!(git(&chat_wt(&e, id), &["branch", "--show-current"]), want);
+}
+
+/// A turn that can't start says why in the chat, not "no log".
+#[test]
+fn turn_that_cannot_start_posts_the_reason() {
+    let sp = FakeSpawner::new(answer("ok"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    set_edit(&e, id, true);
+    let wt = e.home.chat_worktree_dir(id);
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join("in-the-way.txt"), "x").unwrap();
+    post(&mut user(&e), id, "@codex fix it");
+    eventually("the failure line", || {
+        system_posts(&e, id)
+            .iter()
+            .any(|p| p.starts_with("codex couldn't start: preparing the chat's worktree:"))
+    });
+    assert!(sp.cmds().is_empty());
+}
+
 #[test]
 fn may_edit_off_runs_read_in_own_folder() {
     let sp = FakeSpawner::new(answer("ok"));

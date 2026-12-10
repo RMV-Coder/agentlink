@@ -126,6 +126,45 @@ fn write_creates_branch_worktree() {
     assert_eq!(again.workdir, wt);
 }
 
+/// A branch left by an earlier agentlink (its data reset or moved) keeps
+/// its commits: the task takes the next free name instead of failing.
+#[test]
+fn write_skips_a_leftover_task_branch() {
+    let f = fixture();
+    git(&f.repo.path, &["branch", "agentlink/T5"]);
+    let prep = |launch| {
+        prepare(
+            &task(5, TaskKind::Task),
+            LaunchMode::Write,
+            &f.repo,
+            &f.home,
+            launch,
+            &RealRunner,
+            &FakeRunner::default(),
+        )
+        .unwrap()
+    };
+    let p = prep(1);
+    let wt = f.home.worktree_dir(5);
+    assert_eq!(p.branch.as_deref(), Some("agentlink/T5-2"));
+    assert_eq!(git(&wt, &["branch", "--show-current"]), "agentlink/T5-2");
+    // A resume reports the branch the worktree is on.
+    assert_eq!(prep(2).branch.as_deref(), Some("agentlink/T5-2"));
+}
+
+#[test]
+fn prepare_chat_skips_a_leftover_chat_branch() {
+    let f = fixture();
+    git(&f.repo.path, &["branch", "agentlink/chat-6"]);
+    git(&f.repo.path, &["branch", "agentlink/chat-6-2"]);
+    let (wt, branch, _) = prepare_chat(6, &f.repo, &f.home, &RealRunner).unwrap();
+    assert_eq!(branch, "agentlink/chat-6-3");
+    assert_eq!(
+        git(&wt, &["branch", "--show-current"]),
+        "agentlink/chat-6-3"
+    );
+}
+
 #[test]
 fn review_branch_detached_worktree() {
     let f = fixture();

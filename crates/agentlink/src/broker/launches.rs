@@ -235,7 +235,7 @@ fn fail_launch(shared: &Shared, l: &LaunchInfo, why: &str, log: Option<&Path>) {
     if let Some(t) = l.task_id {
         fail_task(&st, t, why, log);
     }
-    if let Err(e) = super::chat::launch_ended(&st, l, log, None) {
+    if let Err(e) = super::chat::launch_failed(&st, l, why) {
         eprintln!("agentlink broker: launch L{}: {}", l.id, e.1);
     }
     drop(st);
@@ -243,12 +243,18 @@ fn fail_launch(shared: &Shared, l: &LaunchInfo, why: &str, log: Option<&Path>) {
 }
 
 /// A chat's write turn edits the chat's worktree: make it the first time.
-fn ensure_chat_worktree(shared: &Shared, l: &LaunchInfo, repo: &RepoInfo) -> anyhow::Result<()> {
+/// Returns the chat's branch for a turn that runs in the worktree.
+fn ensure_chat_worktree(
+    shared: &Shared,
+    l: &LaunchInfo,
+    repo: &RepoInfo,
+) -> anyhow::Result<Option<String>> {
     let (Some(chat_id), Some(_)) = (l.chat_id, &l.worktree) else {
-        return Ok(());
+        return Ok(None);
     };
-    if shared.lock().store.chat(chat_id)?.worktree.is_some() {
-        return Ok(());
+    let chat = shared.lock().store.chat(chat_id)?;
+    if chat.worktree.is_some() {
+        return Ok(chat.branch);
     }
     let (wt, branch, base) = crate::launch::workspace::prepare_chat(
         chat_id,
@@ -260,7 +266,7 @@ fn ensure_chat_worktree(shared: &Shared, l: &LaunchInfo, repo: &RepoInfo) -> any
         .lock()
         .store
         .set_chat_worktree(chat_id, &wt, &branch, &base)?;
-    Ok(())
+    Ok(Some(branch))
 }
 
 /// What a chat turn that ran in the chat's worktree changed there. The
@@ -506,14 +512,27 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
         Ok(v) => v,
         Err(e) => return fail_launch(shared, l, &format!("looking up the launch: {e}"), None),
     };
-    if let Err(e) = ensure_chat_worktree(shared, l, &repo) {
-        return fail_launch(
-            shared,
-            l,
-            &format!("preparing the chat's worktree: {e:#}"),
-            None,
-        );
-    }
+    let chat_branch = match ensure_chat_worktree(shared, l, &repo) {
+        Ok(b) => b,
+        Err(e) => {
+            return fail_launch(
+                shared,
+                l,
+                &format!("preparing the chat's worktree: {e:#}"),
+                None,
+            );
+        }
+    };
+    // The chat's branch is named when its worktree is made (a leftover
+    // branch moves it to the next free name): a turn queued before then
+    // was told the default one.
+    let (prompt, branch) = match (l.chat_id, &chat_branch, &l.worktree) {
+        (Some(chat_id), Some(b), Some(wt)) if l.branch.as_ref() != Some(b) => (
+            crate::launch::chat_prompt(chat_id, l.thread_id, Some((wt.as_path(), b.as_str()))),
+            Some(b.clone()),
+        ),
+        _ => (l.prompt.clone(), l.branch.clone()),
+    };
     let launch_dir = shared.home.launch_dir(l.id);
     if let Err(e) = std::fs::create_dir_all(&launch_dir) {
         return fail_launch(
@@ -529,7 +548,7 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
         (Some(wd), _) => Ok(Prepared {
             workdir: wd.clone(),
             worktree: l.worktree.clone(),
-            branch: l.branch.clone(),
+            branch,
             context: None,
         }),
         (None, Some(t)) => prepare(
@@ -581,7 +600,7 @@ fn start(shared: &Arc<Shared>, l: &LaunchInfo) {
             launch_id: l.id,
             home: &shared.home.root,
             exe: &exe,
-            prompt: &l.prompt,
+            prompt: &prompt,
             resume: l.session_id.as_deref(),
             model: model.as_deref(),
             new_session_id: new_sid.as_deref(),
