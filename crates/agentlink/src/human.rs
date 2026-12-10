@@ -173,6 +173,13 @@ Kept for follow-ups: {}",
                     .as_deref()
                     .map_or_else(|| "(session only)".to_string(), |p| p.display().to_string())
             );
+            if let Some(sid) = &l.session_id {
+                let folder = l.worktree.as_deref().or(l.workdir.as_deref());
+                println!(
+                    "         open: {}",
+                    crate::launch::open_command(l.kind, sid, folder)
+                );
+            }
         }
     }
     Ok(ExitCode::SUCCESS)

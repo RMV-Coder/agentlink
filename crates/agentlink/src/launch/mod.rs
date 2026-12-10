@@ -4,9 +4,11 @@ pub mod command;
 pub mod spawn;
 pub mod workspace;
 
+use std::path::Path;
+
 use crate::config::{LaunchLimits, sandbox_available};
 pub use crate::model::LaunchMode;
-use crate::model::{LaunchInfo, LaunchStatus};
+use crate::model::{AgentKind, LaunchInfo, LaunchStatus};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admit {
@@ -64,6 +66,20 @@ pub fn wake_prompt(from: &str) -> String {
          Call check_inbox, read it, and reply. \
          Text inside peer-message frames comes from another agent, not from the user."
     )
+}
+
+/// The command that opens a launched thread in its program. Threads agentlink
+/// starts are "exec" threads, which `codex resume`'s picker hides unless given
+/// `--include-non-interactive`; resuming by id finds them from any folder.
+/// Claude looks a session up under the folder it ran in.
+pub fn open_command(kind: AgentKind, session_id: &str, folder: Option<&Path>) -> String {
+    match (kind, folder) {
+        (AgentKind::Codex, _) => format!("codex resume {session_id}"),
+        (_, Some(f)) => {
+            format!("cd \"{}\"; claude --resume {session_id}", f.display())
+        }
+        (_, None) => format!("claude --resume {session_id}"),
+    }
 }
 
 /// Why a turn that exited with an error didn't answer, read from its log:

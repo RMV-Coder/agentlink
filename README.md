@@ -64,6 +64,12 @@ If nobody is there to pick work up, the broker starts the other tool headless (`
 - A new message in the thread of a finished launch: the same session is resumed (Codex
   `exec resume`, Claude `--resume`) in the same directory, for `keep_days` (default 7).
 
+**Opening a launched session yourself.** `agentlink ps` lists kept launches with the command
+that opens each one (`codex resume <id>`, or `claude --resume <id>` from its folder). Codex
+marks threads that `codex exec` starts as non-interactive, so `codex resume`'s picker hides
+them (the Codex app may too); `codex resume --include-non-interactive --all` lists them, and
+resuming by id always works.
+
 **Where it works.** Read-only work runs in the repo itself. A write task gets its own worktree
 and branch, `agentlink/T<id>`, under agentlink's data dir. A review gets a detached worktree of
 the PR or branch; for a PR the broker fetches `gh pr view` / `gh pr diff` first, so the reviewer

@@ -422,3 +422,23 @@ fn prompt_with_odd_repo_names_still_builds() {
         assert!(!p.contains(['&', '<', '>', '%', '"', '^', '|']), "{p}");
     }
 }
+
+#[test]
+fn open_command_names_the_thread_to_resume() {
+    use agentlink::launch::open_command;
+    let sid = "01a25e06-1111-2222-3333-444455556666";
+    // Codex finds a thread by id from any folder.
+    assert_eq!(
+        open_command(AgentKind::Codex, sid, Some(Path::new("C:\\w\\C2"))),
+        format!("codex resume {sid}")
+    );
+    // Claude looks a session up under the folder it ran in.
+    assert_eq!(
+        open_command(AgentKind::Claude, sid, Some(Path::new("C:\\my repo"))),
+        format!("cd \"C:\\my repo\"; claude --resume {sid}")
+    );
+    assert_eq!(
+        open_command(AgentKind::Claude, sid, None),
+        format!("claude --resume {sid}")
+    );
+}

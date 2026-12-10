@@ -158,9 +158,29 @@ async function act(what, data) {
 
 async function replaceMember(m) {
   const list = (await api("GET", "/api/sessions")).filter((s) => s.kind === m.kind);
-  const pick = list.map((s, i) => `${i + 1}. ${s.title || "(untitled)"} — ${s.cwd}`).join("\n");
+  const pick = list
+    .map((s, i) => `${i + 1}. ${s.title || "(untitled)"} — ${s.cwd} (${s.session_id.slice(0, 8)})`)
+    .join("\n");
   const n = Number(prompt(`Replace @${m.label} with which ${m.kind} session?\n${pick}`));
   if (n >= 1 && n <= list.length) act("replace", { label: m.label, session_id: list[n - 1].session_id });
+}
+
+// Windows paths differ only in case and trailing slashes from one tool to the next.
+const folderKey = (p) => {
+  const t = p.replace(/[\\/]+$/, "");
+  return /^[A-Za-z]:/.test(t) ? t.toLowerCase().replace(/\//g, "\\") : t;
+};
+const folderName = (p) => p.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || p;
+
+// Sessions grouped by folder; the list comes newest first, so groups do too.
+function byFolder(list) {
+  const groups = new Map();
+  for (const s of list) {
+    const k = folderKey(s.cwd);
+    if (!groups.has(k)) groups.set(k, [s.cwd, []]);
+    groups.get(k)[1].push(s);
+  }
+  return [...groups.values()];
 }
 
 async function openPicker() {
@@ -174,16 +194,26 @@ async function openPicker() {
     const list = await api("GET", "/api/sessions");
     ul.replaceChildren();
     if (!list.length) ul.append(el("li", "hint", "No Claude Code or Codex sessions found."));
-    for (const s of list) {
-      const li = el("li");
-      const box = el("input");
-      box.type = "checkbox";
-      box.value = JSON.stringify({ kind: s.kind, session_id: s.session_id });
-      const label = el("label");
-      label.append(box, " ", el("strong", "", s.kind), " ", s.title || "(untitled)");
-      const when = new Date(s.last_active_ms).toLocaleString();
-      li.append(label, el("div", "meta", `${s.cwd} · ${s.origin} · ${when}`));
-      ul.append(li);
+    for (const [cwd, sessions] of byFolder(list)) {
+      const group = el("li", "folder");
+      const head = el("div", "folder-head");
+      head.append(el("strong", "", folderName(cwd)), " ", el("span", "meta", cwd));
+      const inner = el("ul");
+      for (const s of sessions) {
+        const li = el("li");
+        const box = el("input");
+        box.type = "checkbox";
+        box.value = JSON.stringify({ kind: s.kind, session_id: s.session_id });
+        const label = el("label");
+        label.append(box, " ", el("strong", "", s.kind), " ", s.title || "(untitled)");
+        const when = new Date(s.last_active_ms).toLocaleString();
+        const meta = el("div", "meta", `${s.origin} · ${when} · `);
+        meta.append(el("code", "sid", s.session_id));
+        li.append(label, meta);
+        inner.append(li);
+      }
+      group.append(head, inner);
+      ul.append(group);
     }
   } catch (e) {
     $("picker-error").textContent = e.message;
