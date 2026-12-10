@@ -6,10 +6,12 @@
 //!   a `custom-title` line names the session; else the first user prompt.
 //! - Codex: `<codex>/sessions/YYYY/MM/DD/rollout-…-<uuid>.jsonl`. Line 1 is
 //!   `session_meta` (`id`, `cwd`, `originator`, `parent_thread_id` for a
-//!   sub-agent thread, which is skipped); the title is the first
-//!   `event_msg` of type `user_message`.
+//!   sub-agent thread, which is skipped); the title is the thread's name in
+//!   `<codex>/session_index.jsonl` (the name the Codex app shows; a rename
+//!   appends a line, so the last one wins), else the first `event_msg` of
+//!   type `user_message`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -122,7 +124,26 @@ fn claude_meta(p: &Path, id: &str) -> Option<SessionMeta> {
     })
 }
 
-fn codex_meta(p: &Path) -> Option<SessionMeta> {
+/// Codex thread names by session ID, from `<codex>/session_index.jsonl`.
+fn codex_thread_names(roots: &SessionRoots) -> HashMap<String, String> {
+    let mut names = HashMap::new();
+    let Ok(f) = std::fs::File::open(roots.codex.join("session_index.jsonl")) else {
+        return names;
+    };
+    for line in BufReader::new(f).lines().map_while(Result::ok) {
+        let Ok(v) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if let (Some(id), Some(name)) = (v["id"].as_str(), v["thread_name"].as_str())
+            && !name.trim().is_empty()
+        {
+            names.insert(id.to_string(), name.to_string());
+        }
+    }
+    names
+}
+
+fn codex_meta(p: &Path, names: &HashMap<String, String>) -> Option<SessionMeta> {
     let lines = head_lines(p);
     let meta = lines.first()?;
     if meta["type"].as_str() != Some("session_meta") {
@@ -148,7 +169,7 @@ fn codex_meta(p: &Path) -> Option<SessionMeta> {
         kind: AgentKind::Codex,
         session_id: id.to_string(),
         cwd: PathBuf::from(pl["cwd"].as_str()?),
-        title: title_of(title),
+        title: title_of(names.get(id).map_or(title, String::as_str)),
         last_active_ms: mtime_ms(p),
         origin: pl["originator"].as_str().unwrap_or("codex").to_string(),
     })
@@ -213,6 +234,7 @@ pub fn recent(roots: &SessionRoots, limit: usize, skip: &HashSet<String>) -> Vec
         )
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    let names = codex_thread_names(roots);
     let mut out = Vec::new();
     for (_, kind, p, id) in files {
         if out.len() >= limit {
@@ -220,7 +242,7 @@ pub fn recent(roots: &SessionRoots, limit: usize, skip: &HashSet<String>) -> Vec
         }
         let meta = match (kind, id) {
             (AgentKind::Claude, Some(id)) => claude_meta(&p, &id),
-            _ => codex_meta(&p),
+            _ => codex_meta(&p, &names),
         };
         if let Some(m) = meta
             && !skip.contains(&m.session_id)
@@ -248,6 +270,7 @@ pub fn find(roots: &SessionRoots, kind: AgentKind, session_id: &str) -> Option<S
         }
         AgentKind::Codex => {
             let suffix = format!("-{session_id}.jsonl");
+            let names = codex_thread_names(roots);
             codex_files(roots)
                 .into_iter()
                 .filter(|p| {
@@ -255,7 +278,7 @@ pub fn find(roots: &SessionRoots, kind: AgentKind, session_id: &str) -> Option<S
                         .and_then(|n| n.to_str())
                         .is_some_and(|n| n.ends_with(&suffix))
                 })
-                .find_map(|p| codex_meta(&p))
+                .find_map(|p| codex_meta(&p, &names))
         }
         AgentKind::Other => None,
     }

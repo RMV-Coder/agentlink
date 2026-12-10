@@ -132,6 +132,27 @@ fn codex_reads_meta_line_and_first_user_message() {
 }
 
 #[test]
+fn codex_title_is_the_thread_name_from_the_session_index() {
+    let (_t, roots) = tree();
+    let index = [
+        serde_json::json!({"id":X1,"thread_name":"Old name","updated_at":"2026-12-10T03:00:00Z"}),
+        serde_json::json!({"id":"other","thread_name":"Not this one"}),
+        serde_json::json!({"id":X1,"thread_name":"Find hooks workflow","updated_at":"2026-12-10T03:29:59Z"}),
+    ]
+    .map(|v| v.to_string());
+    std::fs::write(
+        roots.codex.join("session_index.jsonl"),
+        index.join("\n") + "\n",
+    )
+    .unwrap();
+    let s = sessions::find(&roots, AgentKind::Codex, X1).unwrap();
+    assert_eq!(s.title, "Find hooks workflow");
+    let r = sessions::recent(&roots, 10, &HashSet::new());
+    let x = r.iter().find(|s| s.session_id == X1).unwrap();
+    assert_eq!(x.title, "Find hooks workflow");
+}
+
+#[test]
 fn find_by_id_for_each_kind() {
     let (_t, roots) = tree();
     assert_eq!(
