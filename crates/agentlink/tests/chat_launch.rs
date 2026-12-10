@@ -85,9 +85,11 @@ fn store(e: &Env) -> Store {
     Store::open(&e.home.db_path()).unwrap()
 }
 
+/// Real git work (worktrees, commits) can be slow on Windows when every
+/// test runs at once, so the wait is generous; it only delays a failure.
 fn eventually(what: &str, mut f: impl FnMut() -> bool) {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(5) {
+    while start.elapsed() < Duration::from_secs(20) {
         if f() {
             return;
         }

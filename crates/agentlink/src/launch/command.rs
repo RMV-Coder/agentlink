@@ -185,6 +185,9 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
                 format!("mcp_servers.agentlink.command={}", lit(&exe)?),
                 "mcp_servers.agentlink.args=['mcp']".to_string(),
                 "mcp_servers.agentlink.default_tools_approval_mode=approve".to_string(),
+                // Codex otherwise starts the turn while MCP servers are still
+                // starting, and the agent concludes agentlink's tools are missing.
+                "mcp_servers.agentlink.required=true".to_string(),
                 format!("mcp_servers.agentlink.env.AGENTLINK_HOME={}", lit(&home)?),
                 format!(
                     "mcp_servers.agentlink.env.AGENTLINK_LAUNCH={}",

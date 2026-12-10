@@ -158,6 +158,8 @@ fn codex_write_args() {
         "-c",
         "mcp_servers.agentlink.default_tools_approval_mode=approve"
     ));
+    // The turn must not start before agentlink's tools are there.
+    assert!(has_pair(&cmd, "-c", "mcp_servers.agentlink.required=true"));
     assert!(has_pair(
         &cmd,
         "-c",
