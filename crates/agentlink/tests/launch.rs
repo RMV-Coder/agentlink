@@ -543,7 +543,11 @@ fn reply_resumes_launched_session() {
     });
     let cmds = sp.cmds();
     assert_eq!(cmds.len(), 2);
-    assert_eq!(cmds[1].args[0..3], ["exec", "resume", "S1"]);
+    let wd = cmds[1].cwd.to_string_lossy().into_owned();
+    assert_eq!(
+        cmds[1].args[0..5],
+        ["exec", "-C", wd.as_str(), "resume", "S1"]
+    );
     assert!(cmds[1].args.last().unwrap().contains(&format!(
         "claude@app#1 posted a new message in thread {}",
         first.thread_id
@@ -845,7 +849,11 @@ fn send_to_kind_in_finished_thread_resumes_once_and_delivers() {
     std::thread::sleep(Duration::from_millis(300));
     let cmds = sp.cmds();
     assert_eq!(cmds.len(), 2, "one resume, no extra wake launch");
-    assert_eq!(cmds[1].args[0..3], ["exec", "resume", "S1"]);
+    let wd = cmds[1].cwd.to_string_lossy().into_owned();
+    assert_eq!(
+        cmds[1].args[0..5],
+        ["exec", "-C", wd.as_str(), "resume", "S1"]
+    );
 }
 
 #[test]

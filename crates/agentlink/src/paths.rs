@@ -12,14 +12,33 @@ pub struct Home {
 }
 
 impl Home {
-    /// `$AGENTLINK_HOME` if set, else the platform data dir.
+    /// `$AGENTLINK_HOME` if set, else [`Home::default_root`].
     pub fn resolve() -> Result<Home> {
         if let Some(root) = std::env::var_os("AGENTLINK_HOME") {
             return Ok(Home::at(PathBuf::from(root)));
         }
+        Ok(Home::at(Home::default_root()?))
+    }
+
+    /// The home when `$AGENTLINK_HOME` isn't set.
+    ///
+    /// Windows: `%USERPROFILE%\.agentlink`. A packaged (MSIX) app such as
+    /// the Claude desktop app redirects `AppData\Roaming` writes of every
+    /// process it starts (agentlink's hooks and MCP server included) into its
+    /// own package folder. Under `AppData` the data would then split by which
+    /// app started the broker, and worktrees would be invisible to Codex's
+    /// sandbox user. The profile folder itself is never redirected.
+    ///
+    /// Elsewhere: the platform data dir.
+    pub fn default_root() -> Result<PathBuf> {
+        if cfg!(windows) {
+            let base = directories::BaseDirs::new()
+                .context("could not determine the user's home directory")?;
+            return Ok(base.home_dir().join(".agentlink"));
+        }
         let dirs = directories::ProjectDirs::from("", "", "agentlink")
             .context("could not determine a per-user data directory")?;
-        Ok(Home::at(dirs.data_dir().to_path_buf()))
+        Ok(dirs.data_dir().to_path_buf())
     }
 
     pub fn at(root: PathBuf) -> Home {

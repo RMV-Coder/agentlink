@@ -183,6 +183,12 @@ agentlink doctor          # installs, registrations, logins, config
 agentlink uninstall       # removes exactly what install added (backups kept as *.agentlink-bak)
 ```
 
+agentlink keeps its database, `agentlink.toml`, logs and worktrees in `%USERPROFILE%\.agentlink`
+on Windows and in the platform data dir elsewhere (`~/.local/share/agentlink`,
+`~/Library/Application Support/agentlink`); set `AGENTLINK_HOME` to use another folder. On
+Windows it stays out of `AppData` because a packaged app such as the Claude desktop app
+redirects `AppData` writes of everything it starts into its own folder.
+
 ## Safety model
 
 - **Local only.** The broker has no network listener; its socket is a same-user named pipe

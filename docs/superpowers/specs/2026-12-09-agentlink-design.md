@@ -101,7 +101,7 @@ One binary, `agentlink`, with subcommands:
 **IPC:** a same-user-only local channel (Windows named pipe with an ACL for the current user
 only, Unix socket at mode 0600), with length-prefixed JSON frames. Same approach as `lp-daemon`.
 
-**Storage:** SQLite (`rusqlite`, bundled) in the per-user data dir (`%APPDATA%\agentlink`,
+**Storage:** SQLite (`rusqlite`, bundled) in the per-user data dir (`%USERPROFILE%\.agentlink` on Windows, outside `AppData`, which packaged apps redirect;
 `~/.local/share/agentlink`, `~/Library/Application Support/agentlink`). WAL mode. 30-day retention
 on closed threads.
 
