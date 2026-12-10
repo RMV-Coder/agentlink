@@ -727,7 +727,11 @@ fn supervise(
         };
         fail_task(&st, t, &why, Some(log));
     }
-    if let Err(e) = super::chat::launch_ended(&st, l, Some(log), stat.as_deref()) {
+    let why = reason
+        .as_ref()
+        .filter(|_| status != LaunchStatus::Killed)
+        .map(|r| crate::launch::failure_detail(&text).unwrap_or_else(|| r.clone()));
+    if let Err(e) = super::chat::launch_ended(&st, l, Some(log), why.as_deref(), stat.as_deref()) {
         eprintln!("agentlink broker: launch L{}: {}", l.id, e.1);
     }
     drop(st);

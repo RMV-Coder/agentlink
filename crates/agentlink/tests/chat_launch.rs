@@ -556,6 +556,54 @@ fn launch_without_answer_posts_line() {
     assert_eq!(sp.cmds().len(), 1, "no retry");
 }
 
+/// The turn writes `tail` to its log and exits with code 1.
+fn fail_with(tail: &'static str) -> Script {
+    Arc::new(move |_, ctl| {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&ctl.log)
+            .unwrap();
+        std::io::Write::write_all(&mut f, tail.as_bytes()).unwrap();
+        1
+    })
+}
+
+#[test]
+fn failed_turn_posts_the_error_from_its_log() {
+    let sp = FakeSpawner::new(fail_with(
+        "2026-12-10T11:57:50Z ERROR codex_core: something\nError: model is not available\n",
+    ));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    post(&mut user(&e), id, "@codex say something");
+    eventually("the failure line", || !system_posts(&e, id).is_empty());
+    let posts = system_posts(&e, id);
+    assert!(
+        posts[0].starts_with("codex couldn't answer: model is not available (log: "),
+        "{}",
+        posts[0]
+    );
+}
+
+#[test]
+fn codex_thread_open_elsewhere_says_so() {
+    let sp = FakeSpawner::new(fail_with(
+        "Error: thread/resume: thread/resume failed: thread 01a25dff-ce4c-7303-9ff0-d9c9048322fb already has an active writer (code -32600)\n",
+    ));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    post(&mut user(&e), id, "@codex say something");
+    eventually("the failure line", || !system_posts(&e, id).is_empty());
+    let posts = system_posts(&e, id);
+    assert!(
+        posts[0].starts_with(
+            "codex couldn't answer: its thread is open in another Codex program, such as the Codex app"
+        ),
+        "{}",
+        posts[0]
+    );
+}
+
 #[test]
 fn branch_change_posts_shortstat_once() {
     let sp = FakeSpawner::new(write_then_answer("new.txt"));

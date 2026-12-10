@@ -66,6 +66,24 @@ pub fn wake_prompt(from: &str) -> String {
     )
 }
 
+/// Why a turn that exited with an error didn't answer, read from its log:
+/// a known cause in plain words, else the last `Error: ` line.
+pub fn failure_detail(log: &str) -> Option<String> {
+    if log.contains("already has an active writer") {
+        return Some(
+            "its thread is open in another Codex program, such as the Codex app, and Codex \
+             lets only one program write to a thread. Answer from there, or close it there \
+             and name it again"
+                .to_string(),
+        );
+    }
+    let line = log
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("Error: "))?;
+    Some(line.chars().take(300).collect())
+}
+
 /// The prompt that resumes a member's session for a group-chat turn; with
 /// `worktree`, the turn runs in the chat's worktree on that branch.
 pub fn chat_prompt(

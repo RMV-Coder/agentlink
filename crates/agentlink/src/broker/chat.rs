@@ -493,26 +493,35 @@ pub(crate) fn enqueue_chat_launch(
 }
 
 /// A chat turn ended (`supervise`). Deliveries it didn't answer fail;
-/// `stat` is its worktree's shortstat, when it ran there.
+/// `why` is the error it exited with, `stat` its worktree's shortstat, when
+/// it ran there.
 pub(crate) fn launch_ended(
     st: &State,
     l: &LaunchInfo,
     log: Option<&Path>,
+    why: Option<&str>,
     stat: Option<&str>,
 ) -> Result<(), Fail> {
-    turn_over(st, l, Err(log), stat)
+    turn_over(st, l, Outcome::Ended { log, why }, stat)
 }
 
 /// A chat turn failed to start: its deliveries fail and the chat says why.
 pub(crate) fn launch_failed(st: &State, l: &LaunchInfo, why: &str) -> Result<(), Fail> {
-    turn_over(st, l, Ok(why), None)
+    turn_over(st, l, Outcome::NotStarted(why), None)
 }
 
-/// `outcome`: why the turn couldn't start, or the log of one that ran.
+enum Outcome<'a> {
+    NotStarted(&'a str),
+    Ended {
+        log: Option<&'a Path>,
+        why: Option<&'a str>,
+    },
+}
+
 fn turn_over(
     st: &State,
     l: &LaunchInfo,
-    outcome: std::result::Result<&str, Option<&Path>>,
+    outcome: Outcome<'_>,
     stat: Option<&str>,
 ) -> Result<(), Fail> {
     let (Some(chat_id), Some(member_id)) = (l.chat_id, l.member_id) else {
@@ -526,24 +535,24 @@ fn turn_over(
         .into_iter()
         .filter(|d| d.launch_id == Some(l.id))
         .collect();
+    let reason = match outcome {
+        Outcome::NotStarted(_) => "couldn't start",
+        Outcome::Ended { why: Some(_), .. } => "couldn't answer",
+        Outcome::Ended { why: None, .. } => "finished without answering",
+    };
     for d in &unanswered {
-        st.store.set_delivery(
-            d.id,
-            DeliveryStatus::Failed,
-            None,
-            Some(l.id),
-            Some(match outcome {
-                Ok(_) => "couldn't start",
-                Err(_) => "finished without answering",
-            }),
-        )?;
+        st.store
+            .set_delivery(d.id, DeliveryStatus::Failed, None, Some(l.id), Some(reason))?;
     }
     if !unanswered.is_empty() && !chat.closed {
         let note = match outcome {
-            Ok(why) => format!("{} couldn't start: {why}", m.label),
-            Err(log) => {
+            Outcome::NotStarted(why) => format!("{} couldn't start: {why}", m.label),
+            Outcome::Ended { log, why } => {
                 let path = log.map_or_else(|| "none".to_string(), |p| p.display().to_string());
-                format!("{} finished without answering (log: {path})", m.label)
+                match why {
+                    Some(why) => format!("{} couldn't answer: {why} (log: {path})", m.label),
+                    None => format!("{} finished without answering (log: {path})", m.label),
+                }
             }
         };
         st.store.insert_post(chat_id, "system", &note)?;

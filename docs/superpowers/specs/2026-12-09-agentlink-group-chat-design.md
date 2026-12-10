@@ -207,6 +207,7 @@ The resumed turn lands in that session's own transcript. So when the user next o
 
 - **A member's session no longer exists** (transcript deleted): the resume fails. The chat shows "codex's session is gone", and the user can replace the member from the page.
 - **A resume exits without posting:** the chat shows "codex finished without answering" with a link to the log, like M2's failed tasks.
+  If it exited with an error, the chat says "codex couldn't answer:" and the cause from the log instead. Codex won't resume a thread that another Codex program (the Codex app, a `codex` window) has open; that line says so in plain words.
 - **The user posts while a member's background turn is running:** the post is queued for that member's next turn and doesn't start a second launch (M2's one-launch-per-thread rule).
 - **A member's window is opened while it is being resumed in the background:** the window and the background turn would both write to one session. The broker can't prevent the user opening the window. It does mark the member "working" on the page, and the Stop hook's note in the app says a background turn is in progress. See §8.
 
