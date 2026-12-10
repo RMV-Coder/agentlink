@@ -16,8 +16,26 @@ pub const EVENTS: &[(&str, &str)] = &[
 /// Hook timeout written into the host config, in seconds.
 pub const HOOK_TIMEOUT_S: u64 = 5;
 
-pub fn command(exe: &Path, event_arg: &str, tool: &str) -> String {
-    format!("\"{}\" hook {event_arg} --tool {tool}", exe.display())
+/// The shell a host runs hook commands in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shell {
+    /// Claude Code (Git Bash on Windows).
+    Posix,
+    /// Codex on Windows: a command that starts with a quoted path is a parse
+    /// error there, so it needs the call operator.
+    PowerShell,
+}
+
+pub fn command(exe: &Path, event_arg: &str, tool: &str, shell: Shell) -> String {
+    let exe = exe.display().to_string();
+    match shell {
+        Shell::Posix => format!("\"{exe}\" hook {event_arg} --tool {tool}"),
+        // Single quotes: nothing in the path is expanded.
+        Shell::PowerShell => format!(
+            "& '{}' hook {event_arg} --tool {tool}",
+            exe.replace('\'', "''")
+        ),
+    }
 }
 
 fn is_ours(cmd: &str) -> bool {
@@ -71,7 +89,7 @@ pub fn remove_ours(v: &mut Value) {
 }
 
 /// Replace our entries with fresh ones for `exe`, keeping everything else.
-pub fn add_ours(v: &mut Value, exe: &Path, tool: &str) -> Result<()> {
+pub fn add_ours(v: &mut Value, exe: &Path, tool: &str, shell: Shell) -> Result<()> {
     remove_ours(v);
     let obj = v
         .as_object_mut()
@@ -89,7 +107,7 @@ pub fn add_ours(v: &mut Value, exe: &Path, tool: &str) -> Result<()> {
             .with_context(|| format!("\"hooks.{event}\" must be an array"))?;
         groups.push(json!({ "hooks": [{
             "type": "command",
-            "command": command(exe, arg, tool),
+            "command": command(exe, arg, tool, shell),
             "timeout": HOOK_TIMEOUT_S,
         }]}));
     }
@@ -101,5 +119,20 @@ pub fn has_ours(v: &Value) -> bool {
         v["hooks"][*event]
             .as_array()
             .is_some_and(|gs| gs.iter().any(group_is_ours))
+    })
+}
+
+/// Every event runs exactly the command this build writes (an install from
+/// an older build, or of another exe, is not current).
+pub fn has_current(v: &Value, exe: &Path, tool: &str, shell: Shell) -> bool {
+    EVENTS.iter().all(|(event, arg)| {
+        let want = command(exe, arg, tool, shell);
+        v["hooks"][*event].as_array().is_some_and(|gs| {
+            gs.iter().any(|g| {
+                g["hooks"]
+                    .as_array()
+                    .is_some_and(|hs| hs.iter().any(|h| h["command"] == want.as_str()))
+            })
+        })
     })
 }

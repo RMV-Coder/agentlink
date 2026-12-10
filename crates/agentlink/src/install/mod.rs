@@ -203,15 +203,22 @@ pub fn doctor(
         codex::config_path(p).display().to_string(),
         true,
     );
-    check(
-        "Codex hooks",
-        codex::hooks_installed(p),
-        format!(
-            "{} (trust them once in Codex with /hooks)",
-            codex::hooks_path(p).display()
+    let hooks_file = codex::hooks_path(p).display().to_string();
+    let (ok, detail) = match codex::hooks_state(p) {
+        codex::HooksState::Current => (
+            true,
+            format!("{hooks_file} (trust them once in Codex with /hooks)"),
         ),
-        true,
-    );
+        codex::HooksState::Stale => (
+            false,
+            format!(
+                "{hooks_file} is from another agentlink: run `agentlink install`, \
+                 then trust the hooks again in Codex with /hooks"
+            ),
+        ),
+        codex::HooksState::Missing => (false, hooks_file),
+    };
+    check("Codex hooks", ok, detail, true);
     let broker = crate::client::Client::connect_or_spawn(home)
         .and_then(|mut c| c.call(&crate::wire::Request::Ping));
     check(
