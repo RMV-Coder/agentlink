@@ -156,6 +156,7 @@ The resumed turn lands in that session's own transcript. So when the user next o
   - The user reviews and merges that branch. The chat page shows its name and a diff summary after each turn that changed it.
   - Before the worktree exists, read-only turns run in the session's own directory.
   - A per-chat switch, "background turns may edit", is on by default and shown on the page *(designer's call)*. With it on, background turns use the write profile in the chat worktree. With it off, they use the read profile. The broker never guesses from the wording of a post.
+- **A member outside any git repository:** until the chat has a worktree, there is nothing to make one from, so its background turns run read-only in its own folder, and the chat says so once: "codex can't edit in the background: <folder> isn't in a git repository, so its turns are read-only."
 - **Claude on Windows:** a background turn may only write with `allow_unsandboxed_write = true`. Otherwise it runs read-only, and the chat shows "Claude can't edit in the background on Windows; open its window, or turn on allow_unsandboxed_write".
 - Never: push, `gh`, bypass flags, posting anywhere outside agentlink.
 

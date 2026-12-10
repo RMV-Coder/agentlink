@@ -451,13 +451,26 @@ pub(crate) fn enqueue_chat_launch(
                 .unwrap_or_else(|| workspace::chat_branch(chat.id)),
         )
     };
+    // The chat's worktree is made from the first writer's repo, which must
+    // be a git repository.
+    let folder = st.store.repo(m.repo_id)?.path;
+    let in_git = chat.worktree.is_some() || folder.join(".git").exists();
     // A write turn edits the chat's worktree (made when it starts); a read
     // turn sees the chat's changes once there are any.
-    let (mode, worktree) = if chat.may_edit && can_write {
+    let (mode, worktree) = if chat.may_edit && can_write && in_git {
         (LaunchMode::Write, Some(chat_wt(chat.worktree.clone())))
     } else {
-        if chat.may_edit && !st.store.has_post(chat.id, "system", WINDOWS_CLAUDE)? {
-            st.store.insert_post(chat.id, "system", WINDOWS_CLAUDE)?;
+        let why = if !can_write {
+            WINDOWS_CLAUDE.to_string()
+        } else {
+            format!(
+                "{} can't edit in the background: {} isn't in a git repository, so its turns are read-only.",
+                m.label,
+                folder.display()
+            )
+        };
+        if chat.may_edit && !st.store.has_post(chat.id, "system", &why)? {
+            st.store.insert_post(chat.id, "system", &why)?;
         }
         (
             LaunchMode::Read,

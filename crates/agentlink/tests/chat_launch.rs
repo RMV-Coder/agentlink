@@ -501,6 +501,45 @@ fn windows_claude_downgrades_to_read_with_line() {
 }
 
 #[test]
+fn member_outside_git_runs_read_with_line() {
+    let sp = FakeSpawner::new(answer("ok"));
+    let (e, roots, _d) = env(&sp);
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    std::fs::remove_dir_all(e.repo.join(".git")).unwrap();
+    set_edit(&e, id, true);
+    let mut u = user(&e);
+    post(&mut u, id, "@codex fix it");
+    eventually("the first answer", || answered(&e, 1));
+    post(&mut u, id, "@codex and again");
+    eventually("the second answer", || answered(&e, 2));
+    let cmds = sp.cmds();
+    assert!(cmds.iter().all(|c| same_dir(&c.cwd, &e.repo)));
+    eventually("both turns end", || {
+        store(&e)
+            .launches_with_status(LaunchStatus::Exited)
+            .unwrap()
+            .len()
+            == 2
+    });
+    let launches = store(&e)
+        .launches_with_status(LaunchStatus::Exited)
+        .unwrap();
+    assert!(
+        launches
+            .iter()
+            .all(|l| l.mode == agentlink::model::LaunchMode::Read)
+    );
+    let posts = system_posts(&e, id);
+    let lines: Vec<_> = posts
+        .iter()
+        .filter(|p| p.starts_with("codex can't edit in the background: "))
+        .collect();
+    assert_eq!(lines.len(), 1, "{posts:?}");
+    assert!(lines[0].ends_with("isn't in a git repository, so its turns are read-only."));
+    assert!(!posts.iter().any(|p| p.contains("couldn't")), "{posts:?}");
+}
+
+#[test]
 fn read_turn_uses_worktree_once_it_exists() {
     let sp = FakeSpawner::new(answer("ok"));
     let (e, roots, _d) = env(&sp);
