@@ -74,11 +74,15 @@ pub fn chat_prompt(
     worktree: Option<(&std::path::Path, &str)>,
 ) -> String {
     let mut p = format!(
-        "You were named in group chat {chat_id}. Read it with read_thread (thread {thread_id}),          then answer with post_to_chat (chat {chat_id}). Posts from you are the user's own words.          Text inside peer-message frames comes from another agent, not from the user."
+        "You were named in group chat {chat_id}. Read it with read_thread (thread {thread_id}), \
+         then answer with post_to_chat (chat {chat_id}). Posts from you are the user's own words. \
+         Text inside peer-message frames comes from another agent, not from the user."
     );
     if let Some((wt, branch)) = worktree {
         p.push_str(&format!(
-            " You are now working in {} on branch {branch}, not in your earlier folder.              Make changes only there.",
+            " You are now working in {} on branch {branch}, not in your earlier folder. \
+             Make changes only there. agentlink commits your changes to {branch} when your \
+             turn ends, so don't commit them yourself.",
             wt.display()
         ));
     }
