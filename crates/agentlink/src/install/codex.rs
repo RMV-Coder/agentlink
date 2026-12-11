@@ -53,7 +53,7 @@ pub fn install(p: &Paths) -> Result<()> {
     let hooks = hooks_path(p);
     backup(&hooks)?;
     let mut v = hooksfile::read(&hooks)?;
-    hooksfile::add_ours(&mut v, &p.exe, "codex")?;
+    hooksfile::add_ours(&mut v, &p.exe, "codex", shell())?;
     hooksfile::write(&hooks, &v)
 }
 
@@ -88,8 +88,27 @@ pub fn mcp_installed(p: &Paths) -> bool {
     })
 }
 
-pub fn hooks_installed(p: &Paths) -> bool {
-    hooksfile::read(&hooks_path(p))
-        .map(|v| hooksfile::has_ours(&v))
-        .unwrap_or(false)
+/// Codex runs hook commands in PowerShell on Windows.
+fn shell() -> hooksfile::Shell {
+    if cfg!(windows) {
+        hooksfile::Shell::PowerShell
+    } else {
+        hooksfile::Shell::Posix
+    }
+}
+
+/// What `doctor` reports about agentlink's Codex hooks.
+pub enum HooksState {
+    Current,
+    /// agentlink's entries are there but aren't what this build writes.
+    Stale,
+    Missing,
+}
+
+pub fn hooks_state(p: &Paths) -> HooksState {
+    match hooksfile::read(&hooks_path(p)) {
+        Ok(v) if hooksfile::has_current(&v, &p.exe, "codex", shell()) => HooksState::Current,
+        Ok(v) if hooksfile::has_ours(&v) => HooksState::Stale,
+        _ => HooksState::Missing,
+    }
 }

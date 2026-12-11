@@ -38,7 +38,7 @@ pub fn install(p: &Paths, runner: &dyn CommandRunner) -> Result<()> {
     let path = settings_path(p);
     backup(&path)?;
     let mut v = hooksfile::read(&path)?;
-    hooksfile::add_ours(&mut v, &p.exe, "claude")?;
+    hooksfile::add_ours(&mut v, &p.exe, "claude", hooksfile::Shell::Posix)?;
     hooksfile::write(&path, &v)
 }
 

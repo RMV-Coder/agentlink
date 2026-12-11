@@ -1,4 +1,7 @@
 #![allow(dead_code)]
+
+#[cfg(feature = "test-support")]
+pub mod fake;
 use std::path::{Path, PathBuf};
 
 use agentlink::broker::{BrokerHandle, BrokerOpts, spawn_in_thread};
@@ -101,4 +104,132 @@ pub fn inbox(c: &mut Client) -> Vec<Value> {
 
 pub fn code_of(r: anyhow::Result<Value>) -> ErrorCode {
     error_code(&r.expect_err("expected a broker error")).expect("expected a broker error code")
+}
+
+// ---- M3 group chat helpers ----
+
+pub const CLAUDE_SID: &str = "c1a0de00-0000-4000-8000-000000000001";
+pub const CODEX_SID: &str = "c0de0000-0000-4000-8000-000000000002";
+
+/// Session files the way Claude Code / Codex write them (the parts agentlink reads).
+pub fn write_session(
+    roots: &agentlink::sessions::SessionRoots,
+    kind: AgentKind,
+    id: &str,
+    cwd: &Path,
+) {
+    let cwd_s = cwd.to_string_lossy();
+    let (path, lines) = match kind {
+        AgentKind::Claude => (
+            roots
+                .claude
+                .join("projects")
+                .join("p")
+                .join(format!("{id}.jsonl")),
+            vec![serde_json::json!({"type":"user","cwd":cwd_s,"sessionId":id,
+                "message":{"role":"user","content":"hello"}})],
+        ),
+        _ => (
+            roots
+                .codex
+                .join("sessions/2026/12/09")
+                .join(format!("rollout-2026-12-09T00-00-00-{id}.jsonl")),
+            vec![
+                serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":cwd_s,
+                    "originator":"Codex Desktop"}}),
+                serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"hello"}}),
+            ],
+        ),
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    std::fs::write(path, text.join("\n") + "\n").unwrap();
+}
+
+/// A broker whose session roots are a temp dir (returned, keep it alive).
+pub fn chat_env_with(
+    mut opts: BrokerOpts,
+) -> (Env, agentlink::sessions::SessionRoots, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = agentlink::sessions::SessionRoots {
+        claude: dir.path().join("claude"),
+        codex: dir.path().join("codex"),
+    };
+    opts.session_roots = roots.clone();
+    (env_with(opts), roots, dir)
+}
+
+/// Starts nothing: a chat test without a fake agent must never run the real
+/// `claude` or `codex`.
+pub struct NoSpawner;
+
+impl agentlink::launch::spawn::Spawner for NoSpawner {
+    fn spawn(
+        &self,
+        _cmd: &agentlink::launch::command::LaunchCmd,
+        _log: &Path,
+    ) -> std::io::Result<Box<dyn agentlink::launch::spawn::Child>> {
+        Err(std::io::Error::other("tests start no real agent"))
+    }
+}
+
+pub fn chat_env() -> (Env, agentlink::sessions::SessionRoots, tempfile::TempDir) {
+    chat_env_with(BrokerOpts {
+        spawner: std::sync::Arc::new(NoSpawner),
+        programs_on_path: Some(Vec::new()),
+        ..BrokerOpts::default()
+    })
+}
+
+/// A connection with the user role.
+pub fn user(env: &Env) -> Client {
+    let mut c = Client::connect(&env.home).unwrap();
+    c.call(&Request::ChatOpen {
+        ancestor_pids: vec![],
+    })
+    .unwrap();
+    c
+}
+
+/// Tell the broker (as a hook would) which session the agent on `pid` is.
+pub fn set_session(
+    env: &Env,
+    pid: u32,
+    kind: AgentKind,
+    sid: &str,
+    event: agentlink::hooks::HookEvent,
+) -> Value {
+    Client::connect(&env.home)
+        .unwrap()
+        .call(&Request::HookPoll {
+            ancestor_pids: vec![pid],
+            cwd: env.repo.clone(),
+            event,
+            tool: Some(kind),
+            mark_pushed: event == agentlink::hooks::HookEvent::Stop,
+            session_id: Some(sid.into()),
+            launch: None,
+        })
+        .unwrap()
+}
+
+/// A chat with a Claude session and a Codex session in the test repo.
+pub fn two_member_chat(env: &Env, roots: &agentlink::sessions::SessionRoots) -> Value {
+    write_session(roots, AgentKind::Claude, CLAUDE_SID, &env.repo);
+    write_session(roots, AgentKind::Codex, CODEX_SID, &env.repo);
+    user(env)
+        .call(&Request::ChatCreate {
+            title: "talk".into(),
+            members: vec![
+                agentlink::wire::MemberSpec {
+                    kind: AgentKind::Claude,
+                    session_id: CLAUDE_SID.into(),
+                },
+                agentlink::wire::MemberSpec {
+                    kind: AgentKind::Codex,
+                    session_id: CODEX_SID.into(),
+                },
+            ],
+        })
+        .unwrap()
 }

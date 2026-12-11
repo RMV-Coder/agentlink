@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>agentlink · group chat</title>
+<link rel="stylesheet" href="/page.css">
+</head>
+<body>
+<aside id="side">
+  <h1>agentlink</h1>
+  <button id="new-chat" type="button">New chat</button>
+  <ul id="chats"></ul>
+  <label class="toggle"><input id="show-closed" type="checkbox"> show closed</label>
+</aside>
+<main id="main">
+  <section id="empty" class="notice">Pick a chat, or start one with “New chat”.</section>
+  <section id="picker" hidden>
+    <h2>New group chat</h2>
+    <label>Title <input id="picker-title" type="text" maxlength="200" placeholder="what it's about"></label>
+    <p class="hint">Pick the sessions to bring in. Each keeps its own history; it joins as itself.</p>
+    <ul id="picker-sessions"></ul>
+    <div class="row">
+      <button id="picker-create" type="button">Start chat</button>
+      <button id="picker-cancel" type="button" class="quiet">Cancel</button>
+    </div>
+    <p id="picker-error" class="error"></p>
+  </section>
+  <section id="chat" hidden>
+    <header id="chat-head">
+      <h2 id="chat-title"></h2>
+      <div id="chat-tools">
+        <label class="toggle" title="With this on, background turns may change files on the chat's own branch">
+          <input id="may-edit" type="checkbox"> background turns may edit
+        </label>
+        <span id="branch"></span>
+        <button id="close-chat" type="button" class="quiet">Close chat</button>
+      </div>
+      <ul id="members"></ul>
+    </header>
+    <ol id="timeline"></ol>
+    <form id="composer">
+      <textarea id="post-body" rows="3"></textarea>
+      <button id="send" type="submit">Send</button>
+    </form>
+    <p id="chat-error" class="error"></p>
+  </section>
+</main>
+<script src="/page.js"></script>
+</body>
+</html>

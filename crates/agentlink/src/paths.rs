@@ -12,14 +12,33 @@ pub struct Home {
 }
 
 impl Home {
-    /// `$AGENTLINK_HOME` if set, else the platform data dir.
+    /// `$AGENTLINK_HOME` if set, else [`Home::default_root`].
     pub fn resolve() -> Result<Home> {
         if let Some(root) = std::env::var_os("AGENTLINK_HOME") {
             return Ok(Home::at(PathBuf::from(root)));
         }
+        Ok(Home::at(Home::default_root()?))
+    }
+
+    /// The home when `$AGENTLINK_HOME` isn't set.
+    ///
+    /// Windows: `%USERPROFILE%\.agentlink`. A packaged (MSIX) app such as
+    /// the Claude desktop app redirects `AppData\Roaming` writes of every
+    /// process it starts (agentlink's hooks and MCP server included) into its
+    /// own package folder. Under `AppData` the data would then split by which
+    /// app started the broker, and worktrees would be invisible to Codex's
+    /// sandbox user. The profile folder itself is never redirected.
+    ///
+    /// Elsewhere: the platform data dir.
+    pub fn default_root() -> Result<PathBuf> {
+        if cfg!(windows) {
+            let base = directories::BaseDirs::new()
+                .context("could not determine the user's home directory")?;
+            return Ok(base.home_dir().join(".agentlink"));
+        }
         let dirs = directories::ProjectDirs::from("", "", "agentlink")
             .context("could not determine a per-user data directory")?;
-        Ok(Home::at(dirs.data_dir().to_path_buf()))
+        Ok(dirs.data_dir().to_path_buf())
     }
 
     pub fn at(root: PathBuf) -> Home {
@@ -54,4 +73,22 @@ impl Home {
     pub fn worktree_dir(&self, task_id: i64) -> PathBuf {
         self.root.join("worktrees").join(format!("T{task_id}"))
     }
+
+    /// A group chat's worktree (M3).
+    pub fn chat_worktree_dir(&self, chat_id: i64) -> PathBuf {
+        self.root.join("worktrees").join(format!("C{chat_id}"))
+    }
+}
+
+/// The git top-level of `dir`, or `dir` itself.
+pub fn repo_root_of(dir: &std::path::Path) -> PathBuf {
+    std::process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(dir)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| dir.to_path_buf())
 }

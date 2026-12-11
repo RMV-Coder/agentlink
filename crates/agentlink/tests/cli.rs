@@ -81,6 +81,8 @@ fn pause_then_hook_gets_nothing() {
             event: HookEvent::SessionStart,
             tool: None,
             mark_pushed: false,
+            session_id: None,
+            launch: None,
         })
         .unwrap()
     };
@@ -182,6 +184,8 @@ fn ps_json_shows_queued_launch_with_reason() {
             branch: None,
             session_id: None,
             requester: "claude@app#1".into(),
+            chat_id: None,
+            member_id: None,
         })
         .unwrap();
     let start = std::time::Instant::now();
@@ -212,4 +216,50 @@ fn kill_accepts_t_prefix() {
     assert!(!ok);
     let (ok, out) = cli(&e, &["gc"]);
     assert!(ok, "{out}");
+}
+
+// ---- group chat (M3) ----
+
+#[test]
+fn chats_lists_open_chats() {
+    let (e, roots, _d) = chat_env();
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    let (ok, out) = cli(&e, &["chats"]);
+    assert!(ok, "{out}");
+    let line = out
+        .lines()
+        .find(|l| l.starts_with(&format!("C{id} ")))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(line.contains("talk"), "{line}");
+    assert!(line.contains("@claude, @codex"), "{line}");
+    assert!(line.contains("open"), "{line}");
+    assert!(line.trim_end().ends_with('-'), "no branch yet: {line}");
+}
+
+#[test]
+fn chat_close_closes() {
+    let (e, roots, _d) = chat_env();
+    let id = two_member_chat(&e, &roots)["id"].as_i64().unwrap();
+    let (ok, out) = cli(&e, &["chat-close", &id.to_string()]);
+    assert!(ok, "{out}");
+    assert!(out.contains(&format!("Closed C{id}")), "{out}");
+    let (_, open) = cli(&e, &["chats"]);
+    assert!(!open.contains(&format!("C{id} ")), "{open}");
+    let (_, all) = cli(&e, &["chats", "--all"]);
+    let line = all
+        .lines()
+        .find(|l| l.starts_with(&format!("C{id} ")))
+        .unwrap();
+    assert!(line.contains("closed"), "{line}");
+}
+
+#[test]
+fn chats_json_is_array() {
+    let (e, roots, _d) = chat_env();
+    two_member_chat(&e, &roots);
+    let v = cli_json(&e, &["chats", "--json"]);
+    let list = v.as_array().expect("an array");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["title"], "talk");
+    assert_eq!(list[0]["members"].as_array().unwrap().len(), 2);
 }

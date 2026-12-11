@@ -164,13 +164,20 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
         AgentKind::Codex => {
             let mut args = vec!["exec".to_string()];
             if let Some(id) = ctx.resume {
-                args.extend(["resume".into(), id.to_string()]);
+                // A resumed thread keeps the folder and writable root it was
+                // saved with, whatever the process cwd; `-C` given to `exec`
+                // (before `resume`, which rejects it) moves both here.
+                args.extend([
+                    "-C".into(),
+                    path_str(ctx.workdir),
+                    "resume".into(),
+                    id.to_string(),
+                ]);
             }
             if let Some(m) = ctx.model {
                 args.extend(["-m".into(), m.to_string()]);
             }
-            // `exec resume` takes neither `-C` nor `-s`: the directory is the
-            // process cwd and the sandbox a config override, for both forms.
+            // The sandbox is a config override: `exec resume` takes no `-s`.
             args.extend(["--json".into(), "--skip-git-repo-check".into()]);
             for c in [
                 format!("sandbox_mode={}", lit(&ctx.profile.codex_sandbox)?),
@@ -178,6 +185,9 @@ pub fn build(ctx: &CmdCtx, host_env: &[(String, String)]) -> Result<LaunchCmd> {
                 format!("mcp_servers.agentlink.command={}", lit(&exe)?),
                 "mcp_servers.agentlink.args=['mcp']".to_string(),
                 "mcp_servers.agentlink.default_tools_approval_mode=approve".to_string(),
+                // Codex otherwise starts the turn while MCP servers are still
+                // starting, and the agent concludes agentlink's tools are missing.
+                "mcp_servers.agentlink.required=true".to_string(),
                 format!("mcp_servers.agentlink.env.AGENTLINK_HOME={}", lit(&home)?),
                 format!(
                     "mcp_servers.agentlink.env.AGENTLINK_LAUNCH={}",

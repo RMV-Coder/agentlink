@@ -314,3 +314,55 @@ fn doctor_flags_invalid_config() {
     assert!(cfg.detail.contains("danger-full-access"), "{cfg:?}");
     broker.shutdown();
 }
+
+/// Codex runs hook commands in PowerShell on Windows, where a command that
+/// starts with a quoted path is a parse error: it needs the call operator.
+#[cfg(windows)]
+#[test]
+fn codex_hooks_use_the_powershell_call_operator_on_windows() {
+    let d = dirs();
+    install(&d.paths, &FakeRunner::default()).unwrap();
+    let codex_hooks = read_json(&d.paths.codex_dir.join("hooks.json"));
+    for event in ["Stop", "SessionStart", "UserPromptSubmit"] {
+        let cmd = &commands(&codex_hooks, event)[0];
+        assert!(cmd.starts_with(&format!("& '{EXE}' hook ")), "{cmd}");
+    }
+    // Claude Code runs hooks in a POSIX shell: no call operator there.
+    let claude = read_json(&d.paths.claude_dir.join("settings.json"));
+    assert!(commands(&claude, "Stop")[0].starts_with(&format!("\"{EXE}\" hook ")));
+}
+
+/// An install from an older build (hooks Codex can't run) is not "ok".
+#[test]
+fn doctor_flags_codex_hooks_that_are_not_current() {
+    let d = dirs();
+    install(&d.paths, &FakeRunner::default()).unwrap();
+    let home = agentlink::paths::Home::at(d._t.path().join("home"));
+    let broker = agentlink::broker::spawn_in_thread(
+        home.clone(),
+        agentlink::broker::BrokerOpts {
+            programs_on_path: Some(Vec::new()),
+            ..agentlink::broker::BrokerOpts::default()
+        },
+    )
+    .unwrap();
+    let codex_hooks = |checks: &[agentlink::install::Check]| {
+        checks
+            .iter()
+            .find(|c| c.name == "Codex hooks")
+            .unwrap()
+            .clone()
+    };
+    let fresh = agentlink::install::doctor(&d.paths, &FakeRunner::default(), &home, None);
+    assert!(codex_hooks(&fresh).ok, "{:?}", codex_hooks(&fresh));
+    let path = d.paths.codex_dir.join("hooks.json");
+    let stale = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("--tool codex", "--tool codex --old");
+    std::fs::write(&path, stale).unwrap();
+    let after = agentlink::install::doctor(&d.paths, &FakeRunner::default(), &home, None);
+    let c = codex_hooks(&after);
+    assert!(!c.ok, "{c:?}");
+    assert!(c.detail.contains("run `agentlink install`"), "{c:?}");
+    broker.shutdown();
+}

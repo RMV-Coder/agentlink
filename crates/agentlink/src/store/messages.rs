@@ -23,9 +23,9 @@ pub struct NewMessage {
     pub hop: u32,
 }
 
-const COLS: &str = "id, thread_id, from_agent, to_agent, msg_type, subject, body, refs, task_id, hop, state, created_at";
+pub(super) const COLS: &str = "id, thread_id, from_agent, to_agent, msg_type, subject, body, refs, task_id, hop, state, created_at";
 
-fn row_message(r: &Row<'_>) -> rusqlite::Result<Message> {
+pub(super) fn row_message(r: &Row<'_>) -> rusqlite::Result<Message> {
     let refs: String = r.get(7)?;
     Ok(Message {
         id: r.get(0)?,
@@ -92,7 +92,11 @@ impl Store {
             .map_err(not_found)
     }
 
-    fn messages_where(&self, sql_where: &str, p: impl rusqlite::Params) -> Result<Vec<Message>> {
+    pub(super) fn messages_where(
+        &self,
+        sql_where: &str,
+        p: impl rusqlite::Params,
+    ) -> Result<Vec<Message>> {
         let mut st = self
             .conn
             .prepare(&format!("SELECT {COLS} FROM messages WHERE {sql_where}"))?;
@@ -115,7 +119,7 @@ impl Store {
             ""
         };
         let rows = self.messages_where(
-            &format!("to_agent = ?1 {filter} ORDER BY id LIMIT ?2"),
+            &format!("to_agent = ?1 AND msg_type != 'chat' {filter} ORDER BY id LIMIT ?2"),
             (agent_id, i64::from(limit)),
         )?;
         Ok(rows.iter().map(Message::summary).collect())
@@ -154,7 +158,8 @@ impl Store {
     pub fn bind_unassigned(&self, agent: &AgentInfo, repo_id: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE messages SET to_agent = ?1
-             WHERE to_agent IS NULL AND to_kind = ?2 AND to_repo_id = ?3",
+             WHERE to_agent IS NULL AND to_kind = ?2 AND to_repo_id = ?3
+               AND msg_type != 'chat'",
             (&agent.id, agent.kind.as_str(), repo_id),
         )?)
     }
@@ -164,7 +169,7 @@ impl Store {
     pub fn rebind_from_offline(&self, agent: &AgentInfo, repo_id: i64) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE messages SET to_agent = ?1, pushed = 0
-             WHERE state != 'read' AND to_agent IN (
+             WHERE state != 'read' AND msg_type != 'chat' AND to_agent IN (
                  SELECT id FROM agents
                  WHERE online = 0 AND kind = ?2 AND repo_id = ?3 AND id != ?1)",
             (&agent.id, agent.kind.as_str(), repo_id),
@@ -180,7 +185,7 @@ impl Store {
         from: Option<&str>,
     ) -> Result<Option<MessageSummary>> {
         let rows = self.messages_where(
-            "to_agent = ?1 AND pushed = 0 AND state != 'read'
+            "to_agent = ?1 AND pushed = 0 AND state != 'read' AND msg_type != 'chat'
              AND (?2 IS NULL OR thread_id = ?2) AND (?3 IS NULL OR from_agent = ?3)
              ORDER BY id LIMIT 1",
             (agent_id, thread_id, from),
@@ -239,7 +244,7 @@ impl Store {
         self.conn.execute(
             "UPDATE messages SET to_agent = ?2, pushed = 0
              WHERE thread_id = ?1 AND state != 'read' AND to_kind = ?3 AND to_repo_id = ?4
-               AND from_agent != ?2 AND from_agent != 'agentlink'",
+               AND from_agent != ?2 AND from_agent != 'agentlink' AND msg_type != 'chat'",
             (thread_id, &agent.id, agent.kind.as_str(), repo_id),
         )?;
         Ok(())
@@ -257,7 +262,7 @@ impl Store {
     /// Unread messages to `agent_id` that no hook has pushed yet.
     pub fn unpushed(&self, agent_id: &str) -> Result<Vec<MessageSummary>> {
         let rows = self.messages_where(
-            "to_agent = ?1 AND pushed = 0 AND state != 'read' ORDER BY id",
+            "to_agent = ?1 AND pushed = 0 AND state != 'read' AND msg_type != 'chat' ORDER BY id",
             [agent_id],
         )?;
         Ok(rows.iter().map(Message::summary).collect())

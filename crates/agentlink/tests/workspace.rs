@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use agentlink::launch::workspace::{prepare, remove_worktree};
+use agentlink::launch::workspace::{chat_shortstat, prepare, prepare_chat, remove_worktree};
 use agentlink::model::{LaunchMode, RepoInfo, TaskInfo, TaskKind, TaskStatus};
 use agentlink::paths::Home;
 use agentlink::runner::{FakeRunner, RealRunner};
@@ -124,6 +124,45 @@ fn write_creates_branch_worktree() {
     )
     .unwrap();
     assert_eq!(again.workdir, wt);
+}
+
+/// A branch left by an earlier agentlink (its data reset or moved) keeps
+/// its commits: the task takes the next free name instead of failing.
+#[test]
+fn write_skips_a_leftover_task_branch() {
+    let f = fixture();
+    git(&f.repo.path, &["branch", "agentlink/T5"]);
+    let prep = |launch| {
+        prepare(
+            &task(5, TaskKind::Task),
+            LaunchMode::Write,
+            &f.repo,
+            &f.home,
+            launch,
+            &RealRunner,
+            &FakeRunner::default(),
+        )
+        .unwrap()
+    };
+    let p = prep(1);
+    let wt = f.home.worktree_dir(5);
+    assert_eq!(p.branch.as_deref(), Some("agentlink/T5-2"));
+    assert_eq!(git(&wt, &["branch", "--show-current"]), "agentlink/T5-2");
+    // A resume reports the branch the worktree is on.
+    assert_eq!(prep(2).branch.as_deref(), Some("agentlink/T5-2"));
+}
+
+#[test]
+fn prepare_chat_skips_a_leftover_chat_branch() {
+    let f = fixture();
+    git(&f.repo.path, &["branch", "agentlink/chat-6"]);
+    git(&f.repo.path, &["branch", "agentlink/chat-6-2"]);
+    let (wt, branch, _) = prepare_chat(6, &f.repo, &f.home, &RealRunner).unwrap();
+    assert_eq!(branch, "agentlink/chat-6-3");
+    assert_eq!(
+        git(&wt, &["branch", "--show-current"]),
+        "agentlink/chat-6-3"
+    );
 }
 
 #[test]
@@ -327,4 +366,94 @@ fn review_branch_names_the_base_it_diffed_against() {
     assert!(ctx.contains("against main"), "{ctx}");
     assert!(ctx.contains("git diff main...feature"), "{ctx}");
     assert!(!ctx.contains("HEAD"), "{ctx}");
+}
+
+// ---- group-chat worktree (M3) ----
+
+#[test]
+fn prepare_chat_commits_stash_snapshot() {
+    let f = fixture();
+    let repo_s = f.repo.path.to_string_lossy().into_owned();
+    let git = FakeRunner::default()
+        .reply(&format!("git -C {repo_s} stash create"), 0, "abc123\n")
+        .reply(
+            &format!("git -C {repo_s} config user.email"),
+            0,
+            "me@example.com\n",
+        )
+        .reply(
+            &format!(
+                "git -C {repo_s} commit-tree abc123^{{tree}} -p HEAD -m \
+                 agentlink: snapshot of your working tree for chat C7"
+            ),
+            0,
+            "def456\n",
+        );
+    let (wt, branch, base) = prepare_chat(7, &f.repo, &f.home, &git).unwrap();
+    assert_eq!(wt, f.home.root.join("worktrees").join("C7"));
+    assert_eq!(branch, "agentlink/chat-7");
+    assert_eq!(
+        base, "def456",
+        "an ordinary commit on HEAD, not the stash commit"
+    );
+    let want = format!(
+        "git -C {repo_s} worktree add -b agentlink/chat-7 {} def456",
+        wt.display()
+    );
+    assert!(git.calls().contains(&want), "{:?}", git.calls());
+    assert!(!git.calls().iter().any(|c| c.contains("rev-parse HEAD")));
+}
+
+#[test]
+fn prepare_chat_clean_tree_uses_head() {
+    let f = fixture();
+    let head = git(&f.repo.path, &["rev-parse", "HEAD"]);
+    let (wt, _, base) = prepare_chat(3, &f.repo, &f.home, &RealRunner).unwrap();
+    assert_eq!(base, head);
+    assert!(wt.join("a.txt").exists());
+    assert_eq!(git(&f.repo.path, &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn prepare_chat_snapshot_has_uncommitted_edits_and_leaves_user_tree() {
+    let f = fixture();
+    std::fs::write(f.repo.path.join("a.txt"), "edited\n").unwrap();
+    let (wt, _, _) = prepare_chat(4, &f.repo, &f.home, &RealRunner).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(wt.join("a.txt")).unwrap().trim(),
+        "edited"
+    );
+    // The user's tree still has the edit, uncommitted, and nothing stashed.
+    assert_eq!(
+        std::fs::read_to_string(f.repo.path.join("a.txt"))
+            .unwrap()
+            .trim(),
+        "edited"
+    );
+    assert_eq!(git(&f.repo.path, &["stash", "list"]), "");
+    assert!(git(&f.repo.path, &["status", "--porcelain"]).contains("a.txt"));
+}
+
+#[test]
+fn chat_shortstat_marks_untracked_then_diffs() {
+    let f = fixture();
+    let (wt, _, base) = prepare_chat(5, &f.repo, &f.home, &RealRunner).unwrap();
+    assert_eq!(chat_shortstat(&wt, &base, &RealRunner).unwrap(), "");
+    std::fs::write(wt.join("new.txt"), "x\ny\n").unwrap();
+    let stat = chat_shortstat(&wt, &base, &RealRunner).unwrap();
+    assert!(
+        stat.starts_with("1 file changed, 2 insertions(+)"),
+        "{stat}"
+    );
+    let fake = FakeRunner::default();
+    chat_shortstat(&wt, &base, &fake).unwrap();
+    let calls = fake.calls();
+    let w = wt.to_string_lossy();
+    assert_eq!(
+        calls,
+        [
+            format!("git -C {w} add -A -N"),
+            format!("git -C {w} diff --shortstat {base}")
+        ]
+    );
 }

@@ -119,6 +119,77 @@ pub enum Request {
         #[serde(default)]
         tool: Option<AgentKind>,
         mark_pushed: bool,
+        /// The host's session ID, from the hook's stdin.
+        #[serde(default)]
+        session_id: Option<String>,
+        /// `$AGENTLINK_LAUNCH`: the hook runs inside this background launch.
+        #[serde(default)]
+        launch: Option<i64>,
+    },
+    /// Claim the user role on this connection (`agentlink chat`, `chat-close`).
+    /// Refused when `ancestor_pids` include a live agent's host.
+    ChatOpen {
+        ancestor_pids: Vec<u32>,
+    },
+    /// (user) Recent Claude Code and Codex sessions, to start a chat with.
+    ChatSessions,
+    /// (user) Start a group chat with these sessions.
+    ChatCreate {
+        title: String,
+        members: Vec<MemberSpec>,
+    },
+    /// Post in a chat: as the user from a user connection, else as the agent.
+    ChatPost {
+        chat_id: i64,
+        body: String,
+    },
+    /// Chats: all of them for the user, an agent's own for an agent.
+    ChatList {
+        #[serde(default)]
+        include_closed: bool,
+    },
+    /// A chat's posts after `after_id` and its members' states; waits up to
+    /// `wait_ms` (max 25 s) for a new post when there is none.
+    ChatView {
+        chat_id: i64,
+        #[serde(default)]
+        after_id: i64,
+        #[serde(default)]
+        wait_ms: u64,
+    },
+    /// (user) Turn "background turns may edit" on or off.
+    ChatSetEdit {
+        chat_id: i64,
+        may_edit: bool,
+    },
+    /// (user) Resume a member held as maybe-open anyway.
+    ChatRelease {
+        chat_id: i64,
+        label: String,
+    },
+    /// (user) Point a member at another session.
+    ChatReplace {
+        chat_id: i64,
+        label: String,
+        session_id: String,
+    },
+    /// (user) Close a chat.
+    ChatClose {
+        chat_id: i64,
+    },
+    /// (agent) Start a group chat with the user and `with` ("claude", "codex" or a session ID).
+    StartGroupChat {
+        with: String,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    /// (agent) Wait up to `timeout_ms` (max 50 s) for a post after `after_id`
+    /// from one of `from_labels`.
+    WaitChat {
+        chat_id: i64,
+        after_id: i64,
+        from_labels: Vec<String>,
+        timeout_ms: u64,
     },
     /// Pause or resume hook pushes (and, in milestone 2, launches).
     SetPaused {
@@ -250,4 +321,11 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(r: &mut R) -> io::Result<Option<
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// A session to put in a group chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberSpec {
+    pub kind: AgentKind,
+    pub session_id: String,
 }

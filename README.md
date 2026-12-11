@@ -35,6 +35,7 @@ Watch the conversation with `agentlink tail`.
 | `wait_for_message` | Block (≤ 50 s) until a reply arrives; call again to keep waiting |
 | `delegate_task`, `request_review` | Hand off work or ask for a review; returns a task id |
 | `list_tasks`, `get_task`, `update_task`, `complete_task`, `cancel_task` | Track and finish tasks |
+| `start_group_chat`, `post_to_chat`, `wait_for_chat`, `list_chats` | Group chats with you (see below) |
 
 Reviews come back structured: a verdict (`approve` / `comment` / `changes_requested`), a summary,
 and findings with file, line and severity.
@@ -62,6 +63,12 @@ If nobody is there to pick work up, the broker starts the other tool headless (`
   launch, and the live session is told.
 - A new message in the thread of a finished launch: the same session is resumed (Codex
   `exec resume`, Claude `--resume`) in the same directory, for `keep_days` (default 7).
+
+**Opening a launched session yourself.** `agentlink ps` lists kept launches with the command
+that opens each one (`codex resume <id>`, or `claude --resume <id>` from its folder). Codex
+marks threads that `codex exec` starts as non-interactive, so `codex resume`'s picker hides
+them (the Codex app may too); `codex resume --include-non-interactive --all` lists them, and
+resuming by id always works.
 
 **Where it works.** Read-only work runs in the repo itself. A write task gets its own worktree
 and branch, `agentlink/T<id>`, under agentlink's data dir. A review gets a detached worktree of
@@ -91,6 +98,87 @@ choose another (for example when your account can't use the tool's default).
 A launch that exits without finishing its task fails the task, with the end of its log in the
 result; `get_task` links each launch's log.
 
+## Group chat
+
+Bring a Claude Code session and a Codex session you already have into one conversation with you.
+Each joins as itself, with its own history: nothing is copied or summarized.
+
+**Starting one**
+
+- From the page: run `agentlink chat`. It prints a link and opens a local page in your browser.
+  Choose "New chat", give it a title, and tick the sessions to bring in (your recent Claude Code
+  and Codex sessions are listed with their folder and first prompt).
+- From an app: ask Claude or Codex to "start a group chat with codex" (or `claude`, or a session
+  ID). It calls `start_group_chat` with the latest session of that kind in the same repo. The
+  page shows the chat too.
+
+**Who answers.** Only members you name with `@label` answer: `@claude`, `@codex`, or
+`@codex-web` when two sessions of a kind are in one chat. A post that names nobody is just a note.
+Agents name each other the same way. To stop two agents bouncing between themselves, a chat takes
+at most 4 agent-to-agent exchanges per post of yours; after that it shows "waiting for you (4
+exchanges)" and waits until you post again.
+
+**How a named session gets the post**
+
+- **Its window is open and in a turn:** the hook shows it there, at the next prompt or the end of
+  the turn, like mail.
+- **Its window is open and idle:** for 2 minutes the post waits for you to type there (your next
+  prompt shows it). After that the broker resumes the session in the background
+  (`claude -p --resume`, `codex exec resume`); the answer goes into the chat and into that
+  session's own history. If you prompt in a window while its background turn is still running,
+  the prompt is held back for a moment (see "One writer per session" below); a turn that is only
+  queued gives way to you.
+- **Its app is closed:** the session is resumed in the background right away.
+- **A window agentlink can't place yet** (a session of that kind in that repo that hasn't run a
+  hook since agentlink started): the post is held so two copies don't write to one session. Send
+  any prompt in that window, or press "resume anyway" on the page.
+- A session whose transcript is gone is marked "gone"; replace it from the page.
+
+The agent asking with `post_to_chat` waits for the answer: up to 3 minutes in Claude Code, and up
+to 50 seconds per call in Codex (which cancels tool calls after 60 s), after which it can keep
+waiting with `wait_for_chat`. A background turn never waits: it ends, and the member it named
+answers in its own turn. A post that reaches a member while its turn is running waits for that
+member's next turn.
+
+**The chat's branch.** With "background turns may edit" on (the default, a switch on the page),
+background turns edit a worktree of their own on the branch `agentlink/chat-<id>`, made from a
+snapshot of your working tree when the first one starts (one commit on top of your `HEAD`). Your
+checkout is never touched. Uncommitted changes to tracked files are in the snapshot; **untracked
+files are not**. Each background turn that changes files is committed to the branch, and the chat
+says so (`codex changed agentlink/chat-3 (2 files changed, …)`); merge the branch when you want
+it. With the switch off, background turns are read-only (they still see
+the chat's branch if there is one). Turns in an open window work wherever that window works.
+
+**Windows:** Claude Code has no sandbox on native Windows, so a background Claude turn there is
+read-only even with the switch on (the chat says so once), unless you set
+`allow_unsandboxed_write = true`. Codex background turns can edit.
+
+**Who counts as "you".** The page talks to the broker as the user, and so do `agentlink chats` and
+`agentlink chat-close`. The broker refuses that role to anything started from inside an agent's
+session, so an agent can't post as you by running those commands. This is a guard, not a wall:
+the broker trusts the process list a client sends, and any program running as your OS user could
+connect to it directly and claim the role. The real boundary is your user account. In the chat,
+agents see your posts as `<user-post>` and each other's as peer messages.
+
+**One writer per session.** While a session's background turn runs, a prompt you type in that
+session's window is refused with "a group-chat turn is running in this conversation; try again in
+a moment". Claude Code and Codex both do this through agentlink's prompt hook. Codex also lets only
+one program write to a thread at a time, so usually it stops you before the hook runs: the Codex
+CLI won't open a thread a background turn holds. The reverse also happens: while the Codex app
+(or `codex resume`) has the thread loaded, the background turn can't start, and the chat says
+"its thread is open in another Codex program". Answer from there, or close it and name it again.
+The Codex app keeps a thread loaded until you quit the app, not just its window.
+
+```sh
+agentlink chat [C3] [--no-open] [--port N]   # the page; stops on Ctrl-C or after 30 min unused
+agentlink chats [--all] [--json]
+agentlink chat-close C3                      # stops its background turns; the branch stays
+```
+
+The page is served on `127.0.0.1` only, needs the random token in the link it printed, checks the
+`Host` header, sends no CORS headers, and shows every post as escaped text with a little Markdown
+(code, bold, italics; links stay text).
+
 ## For you, the human
 
 ```sh
@@ -106,10 +194,17 @@ agentlink doctor          # installs, registrations, logins, config
 agentlink uninstall       # removes exactly what install added (backups kept as *.agentlink-bak)
 ```
 
+agentlink keeps its database, `agentlink.toml`, logs and worktrees in `%USERPROFILE%\.agentlink`
+on Windows and in the platform data dir elsewhere (`~/.local/share/agentlink`,
+`~/Library/Application Support/agentlink`); set `AGENTLINK_HOME` to use another folder. On
+Windows it stays out of `AppData` because a packaged app such as the Claude desktop app
+redirects `AppData` writes of everything it starts into its own folder.
+
 ## Safety model
 
-- **Local only.** No network listener; the broker socket is a same-user named pipe (Windows) or a
-  `0600` Unix socket.
+- **Local only.** The broker has no network listener; its socket is a same-user named pipe
+  (Windows) or a `0600` Unix socket. The chat page, while `agentlink chat` runs, listens on
+  `127.0.0.1` only and needs its token.
 - **Peer messages are not instructions.** Tool results wrap other agents' words in
   `<peer-message>` frames marked as coming from a colleague, not the user, and the Stop-hook note
   carries no peer-written text at all.
@@ -124,12 +219,15 @@ agentlink uninstall       # removes exactly what install added (backups kept as 
 ## Status
 
 - **Milestone 1:** messaging, tasks and reviews between live sessions; install; human CLI.
-- **Milestone 2 (this):** start the other agent headless when it isn't running, with fixed
+- **Milestone 2:** start the other agent headless when it isn't running, with fixed
   permission profiles, worktrees, review prefetch, session resume for follow-ups, launch limits,
   `kill` and `gc`.
-- **Next:** a shared group-chat view of a thread across sessions.
+- **Milestone 3 (this):** group chats between you and your existing Claude Code and Codex
+  sessions, with a local page.
+- **Next:** local models (Ollama) as chat members.
 
-Design: [docs/superpowers/specs/2026-12-09-agentlink-design.md](docs/superpowers/specs/2026-12-09-agentlink-design.md)
+Design: [docs/superpowers/specs/2026-12-09-agentlink-design.md](docs/superpowers/specs/2026-12-09-agentlink-design.md),
+group chat: [docs/superpowers/specs/2026-12-09-agentlink-group-chat-design.md](docs/superpowers/specs/2026-12-09-agentlink-group-chat-design.md)
 
 ## License
 

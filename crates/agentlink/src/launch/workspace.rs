@@ -90,18 +90,27 @@ pub fn prepare(
             context: None,
         }),
         LaunchMode::Write => {
-            if !wt.exists() {
+            let branch = if wt.exists() {
+                // A resume: the branch the task's worktree is on.
+                let on = git(git_runner, &wt, &["branch", "--show-current"])?;
+                match on.trim() {
+                    "" => branch_name,
+                    b => b.to_string(),
+                }
+            } else {
                 if let Some(parent) = wt.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 let base = task.base_branch.as_deref().unwrap_or("HEAD");
+                let branch = free_branch(git_runner, &repo.path, &branch_name)?;
                 git(
                     git_runner,
                     &repo.path,
-                    &["worktree", "add", "-b", &branch_name, &wt_s, base],
+                    &["worktree", "add", "-b", &branch, &wt_s, base],
                 )?;
-            }
-            Ok(in_worktree(Some(branch_name), None))
+                branch
+            };
+            Ok(in_worktree(Some(branch), None))
         }
         LaunchMode::Review => {
             if wt.exists() {
@@ -218,4 +227,121 @@ pub fn remove_worktree(repo: &RepoInfo, path: &Path, git_runner: &dyn CommandRun
         &["worktree", "remove", "--force", &path.to_string_lossy()],
     )?;
     Ok(())
+}
+
+/// The branch a group chat's background turns edit.
+pub fn chat_branch(chat_id: i64) -> String {
+    format!("agentlink/chat-{chat_id}")
+}
+
+/// `name`, or the first of `name-2`, `name-3`, ... that isn't a branch yet.
+/// A branch left by an earlier agentlink (its data reset or moved, so ids
+/// start over) keeps its commits and doesn't block the new task or chat.
+fn free_branch(git_runner: &dyn CommandRunner, repo: &Path, name: &str) -> Result<String> {
+    for n in 1..=100 {
+        let candidate = if n == 1 {
+            name.to_string()
+        } else {
+            format!("{name}-{n}")
+        };
+        if git(git_runner, repo, &["branch", "--list", &candidate])?
+            .trim()
+            .is_empty()
+        {
+            return Ok(candidate);
+        }
+    }
+    bail!("no free branch name like {name} in {}", repo.display())
+}
+
+/// `-c` flags naming agentlink as the committer when the repo has no
+/// identity configured (a commit would fail otherwise).
+fn identity(git_runner: &dyn CommandRunner, dir: &Path) -> Vec<&'static str> {
+    let set = git(git_runner, dir, &["config", "user.email"]).is_ok_and(|s| !s.trim().is_empty());
+    if set {
+        Vec::new()
+    } else {
+        vec![
+            "-c",
+            "user.name=agentlink",
+            "-c",
+            "user.email=agentlink@localhost",
+        ]
+    }
+}
+
+/// Commit everything in a chat worktree; `false` when there was nothing.
+pub fn commit_chat(wt: &Path, message: &str, git_runner: &dyn CommandRunner) -> Result<bool> {
+    if git(git_runner, wt, &["status", "--porcelain"])?
+        .trim()
+        .is_empty()
+    {
+        return Ok(false);
+    }
+    git(git_runner, wt, &["add", "-A"])?;
+    let mut args = identity(git_runner, wt);
+    args.extend_from_slice(&["commit", "-q", "-m", message]);
+    git(git_runner, wt, &args)?;
+    Ok(true)
+}
+
+/// Create a group chat's worktree on a new branch from a snapshot of the
+/// user's tree: an ordinary commit on top of `HEAD` holding the tracked
+/// changes, staged or not (`git stash create` makes the tree; the user's tree
+/// is not touched). Returns `(worktree, branch, base_commit)`.
+pub fn prepare_chat(
+    chat_id: i64,
+    repo: &RepoInfo,
+    home: &Home,
+    git_runner: &dyn CommandRunner,
+) -> Result<(PathBuf, String, String)> {
+    let wt = home.chat_worktree_dir(chat_id);
+    let branch = free_branch(git_runner, &repo.path, &chat_branch(chat_id))?;
+    let stash = git(git_runner, &repo.path, &["stash", "create"])?
+        .trim()
+        .to_string();
+    let mut base = String::new();
+    if !stash.is_empty() {
+        let tree = format!("{stash}^{{tree}}");
+        let msg = format!("agentlink: snapshot of your working tree for chat C{chat_id}");
+        let mut args = identity(git_runner, &repo.path);
+        args.extend_from_slice(&["commit-tree", &tree, "-p", "HEAD", "-m", &msg]);
+        base = git(git_runner, &repo.path, &args)?.trim().to_string();
+    }
+    if base.is_empty() {
+        base = git(git_runner, &repo.path, &["rev-parse", "HEAD"])?
+            .trim()
+            .to_string();
+    }
+    if base.is_empty() {
+        bail!(
+            "{} has no commit to start the chat's branch from",
+            repo.path.display()
+        );
+    }
+    if let Some(parent) = wt.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    git(
+        git_runner,
+        &repo.path,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            &branch,
+            &wt.to_string_lossy(),
+            &base,
+        ],
+    )?;
+    Ok((wt, branch, base))
+}
+
+/// What the chat's worktree changed since `base` (`git diff --shortstat`,
+/// new files included); empty when nothing changed.
+pub fn chat_shortstat(wt: &Path, base: &str, git_runner: &dyn CommandRunner) -> Result<String> {
+    git(git_runner, wt, &["add", "-A", "-N"])?;
+    Ok(git(git_runner, wt, &["diff", "--shortstat", base])?
+        .trim()
+        .to_string())
 }

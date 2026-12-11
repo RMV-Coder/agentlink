@@ -26,11 +26,14 @@ pub struct NewLaunch {
     /// Set for resumes, which continue the earlier session.
     pub session_id: Option<String>,
     pub requester: String,
+    /// For a group-chat turn (M3): the chat and the member it is for.
+    pub chat_id: Option<i64>,
+    pub member_id: Option<i64>,
 }
 
 const COLS: &str = "id, task_id, thread_id, kind, repo_id, mode, hop, status, reason, workdir,
                     worktree, branch, session_id, agent_id, resume_of, prompt, pid, log_path,
-                    created_at, started_at, ended_at, keep_until, requester";
+                    created_at, started_at, ended_at, keep_until, requester, chat_id, member_id";
 
 fn path(v: Option<String>) -> Option<PathBuf> {
     v.map(PathBuf::from)
@@ -63,6 +66,8 @@ fn row_launch(r: &Row<'_>) -> rusqlite::Result<LaunchInfo> {
         ended_at: r.get(20)?,
         keep_until: r.get(21)?,
         requester: r.get(22)?,
+        chat_id: r.get(23)?,
+        member_id: r.get(24)?,
     })
 }
 
@@ -75,8 +80,8 @@ impl Store {
         self.conn.execute(
             "INSERT INTO launches(task_id, thread_id, kind, repo_id, mode, hop, status, workdir,
                                   session_id, resume_of, prompt, created_at, requester,
-                                  worktree, branch)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                                  worktree, branch, chat_id, member_id)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 l.task_id,
                 l.thread_id,
@@ -91,10 +96,25 @@ impl Store {
                 now_ms(),
                 l.requester,
                 l.worktree.as_deref().map(s),
-                l.branch
+                l.branch,
+                l.chat_id,
+                l.member_id
             ],
         )?;
         self.launch(self.conn.last_insert_rowid())
+    }
+
+    /// Session IDs of sessions agentlink itself started (not chat turns, which
+    /// resume the user's own sessions).
+    pub fn launched_session_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT DISTINCT session_id FROM launches
+             WHERE chat_id IS NULL AND session_id IS NOT NULL",
+        )?;
+        let rows = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
     }
 
     pub fn launch(&self, id: i64) -> Result<LaunchInfo> {
@@ -268,7 +288,7 @@ impl Store {
         Ok(self
             .launches_where(
                 "thread_id = ?1 AND session_id IS NOT NULL AND keep_until > ?2
-                 AND status NOT IN ('queued', 'running')
+                 AND chat_id IS NULL AND status NOT IN ('queued', 'running')
                  AND (task_id IS NULL OR task_id NOT IN
                       (SELECT id FROM tasks WHERE status = 'cancelled'))
                  ORDER BY id DESC LIMIT 1",
@@ -278,10 +298,11 @@ impl Store {
     }
 
     /// Worktrees past their keep time (or whose task was cancelled) that no
-    /// queued or running launch is using.
+    /// queued or running launch is using. A chat's worktree belongs to the
+    /// chat (`expired_chat_worktrees`), never to one of its launches.
     pub fn expired_worktrees(&self, now: i64) -> Result<Vec<LaunchInfo>> {
         self.launches_where(
-            "worktree IS NOT NULL AND status NOT IN ('queued', 'running')
+            "worktree IS NOT NULL AND chat_id IS NULL AND status NOT IN ('queued', 'running')
              AND (keep_until IS NULL OR keep_until < ?1
                   OR task_id IN (SELECT id FROM tasks WHERE status = 'cancelled'))
              AND worktree NOT IN (SELECT worktree FROM launches
@@ -328,7 +349,8 @@ impl Store {
                                AND k.status NOT IN ('done', 'failed', 'cancelled'))
                AND NOT EXISTS (SELECT 1 FROM launches l WHERE l.thread_id = t.id
                                AND (l.status IN ('queued', 'running')
-                                    OR l.worktree IS NOT NULL))",
+                                    OR l.worktree IS NOT NULL))
+               AND NOT EXISTS (SELECT 1 FROM chats c WHERE c.thread_id = t.id)",
             [cutoff],
         )?;
         tx.execute(

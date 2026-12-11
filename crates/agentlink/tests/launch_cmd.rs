@@ -158,6 +158,8 @@ fn codex_write_args() {
         "-c",
         "mcp_servers.agentlink.default_tools_approval_mode=approve"
     ));
+    // The turn must not start before agentlink's tools are there.
+    assert!(has_pair(&cmd, "-c", "mcp_servers.agentlink.required=true"));
     assert!(has_pair(
         &cmd,
         "-c",
@@ -199,7 +201,9 @@ fn codex_resume_puts_resume_after_exec() {
         &[],
     )
     .unwrap();
-    assert_eq!(cmd.args[0..3], ["exec", "resume", "01a25a4c-484c"]);
+    let i = cmd.args.iter().position(|a| a == "resume").unwrap();
+    assert_eq!(cmd.args[0], "exec");
+    assert_eq!(cmd.args[i + 1], "01a25a4c-484c");
     assert_eq!(cmd.args.last().unwrap(), PROMPT);
 }
 
@@ -312,26 +316,64 @@ fn model_comes_from_config_when_set() {
     c.model = Some("gpt-5.6-sol");
     let cmd = build(&c, &[]).unwrap();
     assert!(has_pair(&cmd, "-m", "gpt-5.6-sol"), "{:?}", cmd.args);
-    assert_eq!(cmd.args[0..3], ["exec", "resume", "S1"]);
+    assert!(has_pair(&cmd, "resume", "S1"), "{:?}", cmd.args);
     let mut c = ctx(AgentKind::Claude, &cfg.profiles.review, &d, None);
     c.model = Some("opus");
     assert!(has_pair(&build(&c, &[]).unwrap(), "--model", "opus"));
 }
 
-/// `codex exec resume` rejects `-C`, `-s` and `--sandbox` (seen live, codex-cli 0.147):
-/// the directory comes from the process cwd and the sandbox from `-c sandbox_mode`.
+/// `codex exec resume` keeps the folder (and writable root) the thread was
+/// saved with, whatever the process cwd. `-C` given to `exec`, before
+/// `resume`, overrides both (seen live, codex-cli 0.175).
+#[test]
+fn codex_resume_sets_the_workdir_before_resume() {
+    let cfg = Config::default();
+    let d = dirs();
+    let cmd = build(
+        &ctx(AgentKind::Codex, &cfg.profiles.write, &d, Some("S1")),
+        &[],
+    )
+    .unwrap();
+    let wd = d.0.to_string_lossy().into_owned();
+    assert_eq!(
+        cmd.args[0..5],
+        ["exec", "-C", wd.as_str(), "resume", "S1"],
+        "{:?}",
+        cmd.args
+    );
+    assert_eq!(cmd.cwd, d.0);
+}
+
+/// A resume whose folder a `.cmd` shim can't carry fails to build rather
+/// than running in the thread's old folder.
+#[test]
+fn codex_resume_with_an_unsafe_workdir_is_an_error() {
+    let cfg = Config::default();
+    let mut d = dirs();
+    d.0 = Path::new("C:\\100%\\repo").to_path_buf();
+    assert!(
+        build(
+            &ctx(AgentKind::Codex, &cfg.profiles.write, &d, Some("S1")),
+            &[]
+        )
+        .is_err()
+    );
+}
+
+/// After `resume`, `codex exec resume` rejects `-C`, `-s` and `--sandbox`
+/// (seen live, codex-cli 0.147): the sandbox comes from `-c sandbox_mode`.
 #[test]
 fn codex_resume_uses_only_options_resume_accepts() {
     let cfg = Config::default();
     let d = dirs();
     for resume in [None, Some("S1")] {
         let cmd = build(&ctx(AgentKind::Codex, &cfg.profiles.write, &d, resume), &[]).unwrap();
+        let after = match cmd.args.iter().position(|a| a == "resume") {
+            Some(i) => &cmd.args[i..],
+            None => &cmd.args[..],
+        };
         for bad in ["-C", "-s", "--sandbox", "--cd"] {
-            assert!(
-                !cmd.args.iter().any(|a| a == bad),
-                "{bad} in {:?}",
-                cmd.args
-            );
+            assert!(!after.iter().any(|a| a == bad), "{bad} in {:?}", cmd.args);
         }
         assert!(
             has_pair(&cmd, "-c", "sandbox_mode='workspace-write'"),
@@ -379,4 +421,24 @@ fn prompt_with_odd_repo_names_still_builds() {
             .unwrap();
         assert!(!p.contains(['&', '<', '>', '%', '"', '^', '|']), "{p}");
     }
+}
+
+#[test]
+fn open_command_names_the_thread_to_resume() {
+    use agentlink::launch::open_command;
+    let sid = "01a25e06-1111-2222-3333-444455556666";
+    // Codex finds a thread by id from any folder.
+    assert_eq!(
+        open_command(AgentKind::Codex, sid, Some(Path::new("C:\\w\\C2"))),
+        format!("codex resume {sid}")
+    );
+    // Claude looks a session up under the folder it ran in.
+    assert_eq!(
+        open_command(AgentKind::Claude, sid, Some(Path::new("C:\\my repo"))),
+        format!("cd \"C:\\my repo\"; claude --resume {sid}")
+    );
+    assert_eq!(
+        open_command(AgentKind::Claude, sid, None),
+        format!("claude --resume {sid}")
+    );
 }

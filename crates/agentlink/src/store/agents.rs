@@ -3,7 +3,7 @@ use rusqlite::Row;
 use super::{Result, Store, not_found};
 use crate::model::{AgentInfo, AgentKind, Origin, now_ms};
 
-const SELECT: &str = "SELECT a.id, a.kind, r.name, a.origin, a.online
+const SELECT: &str = "SELECT a.id, a.kind, r.name, a.origin, a.online, a.session_id
                       FROM agents a JOIN repos r ON r.id = a.repo_id";
 
 fn row_agent(r: &Row<'_>) -> rusqlite::Result<AgentInfo> {
@@ -13,6 +13,7 @@ fn row_agent(r: &Row<'_>) -> rusqlite::Result<AgentInfo> {
         repo: r.get(2)?,
         origin: Origin::parse(&r.get::<_, String>(3)?).unwrap_or(Origin::Live),
         online: r.get::<_, i64>(4)? != 0,
+        session_id: r.get(5)?,
     })
 }
 
@@ -44,7 +45,17 @@ impl Store {
             repo: repo.name,
             origin,
             online: true,
+            session_id: None,
         })
+    }
+
+    /// Record the tool's session ID for an agent.
+    pub fn set_agent_session(&self, id: &str, session_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE agents SET session_id = ?2 WHERE id = ?1",
+            (id, session_id),
+        )?;
+        Ok(())
     }
 
     pub fn agent(&self, id: &str) -> Result<AgentInfo> {

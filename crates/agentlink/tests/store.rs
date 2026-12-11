@@ -244,6 +244,8 @@ fn new_launch(t: &TaskInfo, repo_id: i64) -> NewLaunch {
         branch: None,
         session_id: None,
         requester: "claude@app#1".into(),
+        chat_id: None,
+        member_id: None,
     }
 }
 

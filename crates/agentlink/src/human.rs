@@ -173,6 +173,13 @@ Kept for follow-ups: {}",
                     .as_deref()
                     .map_or_else(|| "(session only)".to_string(), |p| p.display().to_string())
             );
+            if let Some(sid) = &l.session_id {
+                let folder = l.worktree.as_deref().or(l.workdir.as_deref());
+                println!(
+                    "         open: {}",
+                    crate::launch::open_command(l.kind, sid, folder)
+                );
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -288,5 +295,101 @@ pub fn repos_rm(home: &Home, name: &str) -> Result<ExitCode> {
         name: name.to_string(),
     })?;
     println!("Forgot repo {name}.");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// A broker connection that speaks for the user (group chats). Refused when
+/// run from inside an agent's session.
+pub fn user_client(home: &Home) -> Result<Client> {
+    let mut c = client(home)?;
+    c.call(&Request::ChatOpen {
+        ancestor_pids: crate::procs::ancestors(std::process::id(), 16),
+    })?;
+    Ok(c)
+}
+
+fn chat_line(c: &Value) -> String {
+    let labels: Vec<String> = c["members"]
+        .as_array()
+        .map(|ms| {
+            ms.iter()
+                .map(|m| format!("@{}", m["label"].as_str().unwrap_or_default()))
+                .collect()
+        })
+        .unwrap_or_default();
+    format!(
+        "C{}  {}  {}  {}  {}",
+        c["id"],
+        c["title"].as_str().unwrap_or_default(),
+        labels.join(", "),
+        if c["closed"] == true {
+            "closed"
+        } else {
+            "open"
+        },
+        c["branch"].as_str().unwrap_or("-"),
+    )
+}
+
+pub fn chats(home: &Home, all: bool, json: bool) -> Result<ExitCode> {
+    let v = user_client(home)?.call(&Request::ChatList {
+        include_closed: all,
+    })?;
+    if json {
+        return print_json(&v);
+    }
+    let list = v.as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        println!("No group chats.");
+    }
+    for c in &list {
+        println!("{}", chat_line(c));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn chat_id(chat: &str) -> Result<i64> {
+    chat.trim_start_matches(['C', 'c'])
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{chat:?} is not a chat (use C3 or 3)"))
+}
+
+/// `agentlink chat`: serve the page until Ctrl-C or 30 minutes with no tab.
+pub fn chat_page(
+    home: &Home,
+    chat: Option<&str>,
+    no_open: bool,
+    port: Option<u16>,
+) -> Result<ExitCode> {
+    let chat = chat.map(chat_id).transpose()?;
+    // Fail now, with the broker's reason, if this can't speak for the user.
+    let mut c = user_client(home)?;
+    if let Some(id) = chat {
+        c.call(&Request::ChatView {
+            chat_id: id,
+            after_id: i64::MAX,
+            wait_ms: 0,
+        })?;
+    }
+    drop(c);
+    let (server, handle) = crate::chat_server::start_on(
+        home.clone(),
+        port.unwrap_or(0),
+        Duration::from_secs(30 * 60),
+    )?;
+    let url = server.url(chat);
+    println!("agentlink chat: {url}");
+    println!("(Ctrl-C to stop; it also stops after 30 minutes with no page open.)");
+    if !no_open && let Err(e) = crate::chat_server::open_browser(&url) {
+        eprintln!("{e:#}; open the link above yourself.");
+    }
+    let _ = handle.join();
+    Ok(ExitCode::SUCCESS)
+}
+
+pub fn chat_close(home: &Home, chat: &str) -> Result<ExitCode> {
+    let id = chat_id(chat)?;
+    user_client(home)?.call(&Request::ChatClose { chat_id: id })?;
+    println!("Closed C{id}. Its branch stays; its worktree is removed after keep_days.");
     Ok(ExitCode::SUCCESS)
 }

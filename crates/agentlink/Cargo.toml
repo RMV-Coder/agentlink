@@ -28,6 +28,8 @@ toml_edit = "0.23"
 jiff = "0.2"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "display", "serde"] }
 uuid = { version = "1.29.3", features = ["v4"] }
+tiny_http = "0.12"
+getrandom = "0.3"
 
 [dev-dependencies]
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
