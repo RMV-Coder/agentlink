@@ -126,7 +126,7 @@ exchanges)" and waits until you post again.
   prompt shows it). After that the broker resumes the session in the background
   (`claude -p --resume`, `codex exec resume`); the answer goes into the chat and into that
   session's own history. If you prompt in a window while its background turn is still running,
-  Claude Code holds the prompt back for a moment (Codex is warned instead); a turn that is only
+  the prompt is held back for a moment (see "One writer per session" below); a turn that is only
   queued gives way to you.
 - **Its app is closed:** the session is resumed in the background right away.
 - **A window agentlink can't place yet** (a session of that kind in that repo that hasn't run a
@@ -160,9 +160,14 @@ the broker trusts the process list a client sends, and any program running as yo
 connect to it directly and claim the role. The real boundary is your user account. In the chat,
 agents see your posts as `<user-post>` and each other's as peer messages.
 
-**Codex windows:** Claude Code holds back a prompt you type in a window while that session's
-background turn is running. Codex can't refuse a prompt from a hook, so it only gets a warning;
-both turns then run in the same Codex session.
+**One writer per session.** While a session's background turn runs, a prompt you type in that
+session's window is refused with "a group-chat turn is running in this conversation; try again in
+a moment". Claude Code and Codex both do this through agentlink's prompt hook. Codex also lets only
+one program write to a thread at a time, so usually it stops you before the hook runs: the Codex
+CLI won't open a thread a background turn holds. The reverse also happens: while the Codex app
+(or `codex resume`) has the thread loaded, the background turn can't start, and the chat says
+"its thread is open in another Codex program". Answer from there, or close it and name it again.
+The Codex app keeps a thread loaded until you quit the app, not just its window.
 
 ```sh
 agentlink chat [C3] [--no-open] [--port N]   # the page; stops on Ctrl-C or after 30 min unused

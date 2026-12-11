@@ -200,7 +200,7 @@
   - `hooks::render(event, tool, mail, notes, block)`:
     - **`block` set, PromptSubmit:**
       - tool Claude or unknown: `{"decision":"block","reason": block}`.
-      - tool Codex: `additionalContext` = block text, until Task 10's live check says Codex can block.
+      - tool Codex: the same (changed after Task 10's check 3; Codex's hooks engine honours a block).
     - **`notes`** (joined notice, chat deliveries) go into `additionalContext` for SessionStart/PromptSubmit. On Stop they go into the block reason, after the mail lines, as `- group chat {chat}: {from} named you`.
 - **Turn rules in `hook_poll`:**
   - Record `session_id` on the live agent and in `agents.session_id` the first time it's seen.
@@ -535,7 +535,7 @@ assert_eq!(post_html("```\n<i>\n```"), "<pre><code>&lt;i&gt;\n</code></pre>");
 
 **Files:** Modify `README.md`. Record results in the PR description, not in files.
 
-- [ ] **Step 1: README section "Group chat":**
+- [x] **Step 1: README section "Group chat":**
   - starting a chat from the page and from an app ("start a group chat with codex");
   - naming with `@label`;
   - the 4-exchange cap;

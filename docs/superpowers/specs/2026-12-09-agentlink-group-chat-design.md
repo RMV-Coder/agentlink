@@ -129,7 +129,8 @@ When a post names a member:
 - **The session is open and busy (mid-turn):** the mail goes to that agent as in M1. It sees it at the end of its current turn through the Stop hook.
 - **The session is open and idle** (user's choice B): it is treated as closed and resumed in the background, as below. While that background turn runs, its window must not take a prompt:
   - In Claude Code, the `UserPromptSubmit` hook blocks a prompt typed there with "a group-chat turn is running in this conversation; try again in a moment".
-  - Codex's hooks block a prompt the same way (`decision: block` with a `reason`; checked in openai/codex's hooks engine, live check 2026-12-11).
+  - Codex's hooks block a prompt the same way (`decision: block` with a `reason`; checked in openai/codex's hooks engine).
+  - Codex also enforces one writer per thread (`~/.codex/thread-writer-locks/`): a second program can't resume a thread another holds. Live check 2026-12-11: while the Codex app had the thread loaded, the background `codex exec resume` failed with "already has an active writer", and the chat said the thread is open in another Codex program. After the app was quit, the same post ran. So for Codex the lock is the main guard and the hook a second layer.
 - **The session is maybe-open** (§5.1): the mail is held until the broker knows.
 - **The session is closed:** the broker queues a resume launch (M2 machinery: limits, queue reasons, logs, `kill`).
   - The prompt says: "You were named in group chat N. Read it with `read_thread`, then answer with `post_to_chat`."
