@@ -8,8 +8,26 @@ Everything stays on your machine: a small per-user broker, a SQLite file, and a 
 
 ## Quickstart (2 minutes)
 
+Install the binary. On Windows (PowerShell):
+
+```powershell
+irm https://github.com/RMV-Coder/agentlink/releases/latest/download/install.ps1 | iex
+```
+
+On macOS or Linux:
+
 ```sh
-cargo install --git https://github.com/RMV-Coder/agentlink
+curl -fsSL https://github.com/RMV-Coder/agentlink/releases/latest/download/install.sh | sh
+```
+
+The installers download the release for your machine, check its SHA-256, and put `agentlink` in
+`~/.agentlink/bin` (Windows, added to your user PATH) or `~/.local/bin`. Set `AGENTLINK_VERSION`
+(for example `v0.1.0`) to pin a release, or build from source with
+`cargo install --git https://github.com/RMV-Coder/agentlink`.
+
+Then register it:
+
+```sh
 agentlink install        # registers the MCP server + hooks in Claude Code and Codex
 agentlink doctor         # checks everything is wired up
 ```
