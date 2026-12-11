@@ -609,7 +609,8 @@ fn queued_chat_launch_yields_to_the_users_prompt() {
 }
 
 #[test]
-fn render_block_for_codex_is_context() {
+fn render_block_for_codex_blocks_too() {
+    // Codex's UserPromptSubmit takes the same `decision: block` + `reason`.
     let out = render(
         HookEvent::PromptSubmit,
         Some(AgentKind::Codex),
@@ -619,8 +620,7 @@ fn render_block_for_codex_is_context() {
     )
     .unwrap();
     let v: Value = serde_json::from_str(&out).unwrap();
-    assert!(v.get("decision").is_none());
-    assert_eq!(v["hookSpecificOutput"]["additionalContext"], GUARD);
+    assert_eq!(v, json!({"decision": "block", "reason": GUARD}));
 }
 
 #[test]

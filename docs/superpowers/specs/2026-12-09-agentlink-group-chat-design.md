@@ -129,7 +129,7 @@ When a post names a member:
 - **The session is open and busy (mid-turn):** the mail goes to that agent as in M1. It sees it at the end of its current turn through the Stop hook.
 - **The session is open and idle** (user's choice B): it is treated as closed and resumed in the background, as below. While that background turn runs, its window must not take a prompt:
   - In Claude Code, the `UserPromptSubmit` hook blocks a prompt typed there with "a group-chat turn is running in this conversation; try again in a moment".
-  - For Codex, the builder checks whether its hooks can block a prompt. If they can't, the hook adds that warning as context and the page shows it.
+  - Codex's hooks block a prompt the same way (`decision: block` with a `reason`; checked in openai/codex's hooks engine, live check 2026-12-11).
 - **The session is maybe-open** (§5.1): the mail is held until the broker knows.
 - **The session is closed:** the broker queues a resume launch (M2 machinery: limits, queue reasons, logs, `kill`).
   - The prompt says: "You were named in group chat N. Read it with `read_thread`, then answer with `post_to_chat`."
@@ -222,6 +222,6 @@ The resumed turn lands in that session's own transcript. So when the user next o
 ## 8. Open points to verify while building
 
 - Does an open app window show turns added by a background resume without being reopened? This decides whether a reopened window can be stale. Test it with both apps.
-- Whether Codex's `UserPromptSubmit` hook can block a prompt (needed for the idle-resume guard in §5.4).
+- ~~Whether Codex's `UserPromptSubmit` hook can block a prompt~~: it can (see §5.4).
 - How the hooks tell a real user prompt from a Stop-hook continuation in each tool (§5.3).
 - When a resumed session works in the chat worktree, its earlier history refers to the original directory. The prompt has to say clearly where it now is.

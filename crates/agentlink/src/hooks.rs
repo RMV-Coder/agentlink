@@ -8,7 +8,9 @@
 //! - Stop: stdout `{"decision":"block","reason":…}` keeps the agent going,
 //!   with `reason` as its next prompt (Codex treats it as a new user prompt);
 //! - SessionStart / UserPromptSubmit: stdout
-//!   `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`.
+//!   `{"hookSpecificOutput":{"hookEventName":…,"additionalContext":…}}`;
+//! - UserPromptSubmit: `{"decision":"block","reason":…}` drops the prompt
+//!   (Codex since its hooks engine; checked against openai/codex main).
 //!
 //! Codex runs a non-managed hook only after the user trusts it (`/hooks`).
 //!
@@ -52,11 +54,13 @@ const DEADLINE: Duration = Duration::from_secs(2);
 /// - `mail`: unread peer mail (listed by id, type and sender only);
 /// - `notes`: agentlink's own lines (group-chat notices), never peer text;
 /// - `block`: a PromptSubmit that must not run (a background group-chat turn
-///   is running in this session). Claude Code blocks the prompt; for Codex the
-///   text is added as context.
+///   is running in this session). Both Claude Code and Codex drop the prompt
+///   and show the reason.
+///
+/// `_tool` is which program called; the output is the same for both today.
 pub fn render(
     event: HookEvent,
-    tool: Option<AgentKind>,
+    _tool: Option<AgentKind>,
     mail: &[MessageSummary],
     notes: &[String],
     block: Option<&str>,
@@ -64,10 +68,7 @@ pub fn render(
     if event == HookEvent::PromptSubmit
         && let Some(b) = block
     {
-        if tool != Some(AgentKind::Codex) {
-            return Some(json!({ "decision": "block", "reason": b }).to_string());
-        }
-        return Some(context(event, b.to_string()));
+        return Some(json!({ "decision": "block", "reason": b }).to_string());
     }
     if mail.is_empty() && notes.is_empty() {
         return None;
