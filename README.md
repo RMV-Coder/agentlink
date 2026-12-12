@@ -8,6 +8,12 @@ Everything stays on your machine: a small per-user broker, a SQLite file, and a 
 
 ## Quickstart (2 minutes)
 
+**You need** [Claude Code](https://docs.claude.com/en/docs/claude-code/overview),
+[Codex](https://developers.openai.com/codex) or both, installed and logged in. agentlink adds no
+model or account of its own: when it starts an agent in the background (`claude -p`,
+`codex exec`), that runs on your login and counts toward your usage limits like any other
+session.
+
 Install the binary. On Windows (PowerShell):
 
 ```powershell
@@ -42,6 +48,35 @@ Then:
 3. Open Claude Code and Codex in the same repo and try: *"ask codex to review my current branch"*.
 
 Watch the conversation with `agentlink tail`.
+
+**Updating.** Run the install one-liner again (or `cargo install --force --git …` if you built
+from source). Running copies keep the old version until they restart: restart your open Claude
+Code and Codex sessions. The broker (the `agentlink daemon` process) exits by itself 10 minutes
+after the last session disconnects, and the next agentlink command starts it on the new version;
+to switch at once, end that process yourself. If you change how you install agentlink (say from
+`cargo install` to the one-liner), run `agentlink install` again, because it registers the full
+path of the copy that runs it.
+
+## Using it
+
+You talk to your own session as usual and say what you want from the other agent; your session
+calls agentlink's tools. Some things to try:
+
+| Ask your session | What happens |
+|---|---|
+| *"Ask codex to review my current branch"* | A review task for Codex. It comes back with a verdict and findings with file and line. |
+| *"Have codex review PR #12"* | The same for a pull request; the broker fetches the PR so the reviewer needs no GitHub access. |
+| *"Have codex fix the failing test in calc.py"* | A write task. The other agent works on its own branch, `agentlink/T<id>`, and you merge it if you like it. |
+| *"Tell codex I'm changing the API in src/api.rs"* | A plain message. Codex sees it at its next prompt or when its current turn ends. |
+| *"Wait for codex to answer"* | Your session waits for the reply instead of ending its turn. |
+| *"Start a group chat with codex"* | A chat with you and both sessions (see [Group chat](#group-chat)). |
+
+**The other app doesn't have to be open.** With no live Codex (or Claude) session in the repo, a
+task or review starts one in the background for that job, and the answer comes back to the
+session that asked. A plain message waits in the inbox unless your session sends it with
+`wake: true` (ask it to *"wake codex"*). `agentlink ps` lists these background sessions with the
+command that opens each one, so you can read or continue them yourself (see
+[When the other agent isn't running](#when-the-other-agent-isnt-running)).
 
 ## What the agents get (MCP tools)
 
@@ -123,9 +158,11 @@ Each joins as itself, with its own history: nothing is copied or summarized.
 
 **Starting one**
 
-- From the page: run `agentlink chat`. It prints a link and opens a local page in your browser.
-  Choose "New chat", give it a title, and tick the sessions to bring in (your recent Claude Code
-  and Codex sessions are listed with their folder and first prompt).
+- From the page: run `agentlink chat` in a terminal of your own. (It refuses to start from inside
+  an agent's session, so an agent can't open the page and post as you.) It prints a link and
+  opens a local page in your browser. Choose "New chat", give it a title, and tick the sessions
+  to bring in. Your recent Claude Code and Codex sessions are grouped by project folder, each
+  with its title (the thread name the Codex app shows, for Codex) and its session ID.
 - From an app: ask Claude or Codex to "start a group chat with codex" (or `claude`, or a session
   ID). It calls `start_group_chat` with the latest session of that kind in the same repo. The
   page shows the chat too.
