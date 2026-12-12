@@ -173,8 +173,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         },
         Command::Hook { event, tool } => {
             let tool = tool.and_then(|t| crate::model::AgentKind::parse(&t.to_ascii_lowercase()));
-            crate::hooks::run(home, event, tool);
-            Ok(ExitCode::SUCCESS)
+            // Ends the process itself (see `hooks::end_process`).
+            crate::hooks::run(home, event, tool)
         }
         Command::Install { yes, dry_run } => {
             let paths = install::Paths::detect()?;

@@ -292,6 +292,36 @@ fn hook_gives_up_when_stdin_never_closes() {
     );
 }
 
+/// A broker that takes the hook's connection and never answers: the hook
+/// still ends on time, exit code 0 and nothing printed, while its other
+/// thread is blocked reading from the broker.
+#[test]
+fn hook_gives_up_on_a_broker_that_never_answers() {
+    use interprocess::local_socket::traits::Listener as _;
+    let h = tempfile::tempdir().unwrap();
+    let home = agentlink::paths::Home::at(h.path().to_path_buf());
+    let listener = agentlink::ipc::listen(&home).unwrap();
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let keep = held.clone();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopping = stop.clone();
+    let server = std::thread::spawn(move || {
+        while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
+            match listener.inner.accept() {
+                Ok(conn) => keep.lock().unwrap().push(conn),
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    });
+    let (stdout, ok, took) = run_hook(h.path(), h.path(), &["hook", "stop", "--tool", "claude"]);
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    server.join().unwrap();
+    assert!(!held.lock().unwrap().is_empty(), "the hook never connected");
+    assert!(ok);
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
 fn poll_stop(e: &Env, ancestors: Vec<u32>, tool: AgentKind) -> Value {
     Client::connect(&e.home)
         .unwrap()

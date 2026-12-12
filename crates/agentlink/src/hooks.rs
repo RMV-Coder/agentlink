@@ -21,7 +21,7 @@
 //! A hook must never break its host: it never starts a broker, gives up after
 //! 2 s, and on any error prints nothing and exits 0.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -188,9 +188,14 @@ fn poll(
     render(event, tool, &mail, &notes, v["block"].as_str())
 }
 
-/// Run a hook: print the response (if any). Always succeeds, within
-/// [`DEADLINE`] of starting, even if stdin is never closed.
-pub fn run(home: Home, event: HookEvent, tool: Option<AgentKind>) {
+/// Run a hook: print the response (if any), then end the process with exit
+/// code 0. It gives up waiting after [`DEADLINE`], even if stdin is never
+/// closed, and the process is gone by [`WATCHDOG`] whatever happens.
+pub fn run(home: Home, event: HookEvent, tool: Option<AgentKind>) -> ! {
+    std::thread::spawn(|| {
+        std::thread::sleep(WATCHDOG);
+        end_process();
+    });
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut raw = String::new();
@@ -199,6 +204,34 @@ pub fn run(home: Home, event: HookEvent, tool: Option<AgentKind>) {
         let _ = tx.send(poll(&home, event, tool, &input));
     });
     if let Ok(Some(out)) = rx.recv_timeout(DEADLINE) {
-        println!("{out}");
+        // Not `println!`: it panics (exit code 101) if the host closed the pipe.
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{out}");
+        let _ = stdout.flush();
     }
+    end_process()
+}
+
+/// The hook process's whole life, from `main` to exit.
+const WATCHDOG: Duration = Duration::from_secs(5);
+
+/// End this process now, with exit code 0.
+///
+/// On Windows this skips the normal exit path. A hook once stayed alive for
+/// two hours after its host gave up on it (2026-12-10), and nothing before
+/// exit can block that long. The likely cause is the normal exit itself
+/// deadlocking: it cuts off the thread still talking to the broker, then runs
+/// library shutdown that may need a lock that thread held. `TerminateProcess`
+/// runs none of that. Everything written to stdout has been flushed by then.
+fn end_process() -> ! {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no
+        // closing; terminating our own process has no other precondition.
+        unsafe {
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
+    }
+    std::process::exit(0)
 }
